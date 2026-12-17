@@ -447,8 +447,12 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   snapped to 0.05 deg), Open-Meteo forecasts for 20 min (`wind._open_meteo_hourlies`;
   the wind ring radius is rounded to 5 km so replans at a nearby distance hit it).
   (3) Open-Meteo gets two 6 s tries, NWS fallback calls 10 s. Typical plan now ~6-9 s,
-  mostly ORS. NOT done: the hosted site sleeping after 15 idle minutes on Render's
-  free tier (30-60 s first visit); fix is a paid tier or an outside pinger.
+  mostly ORS. The hosted site is kept awake by an UptimeRobot pinger (owner set up).
+  Dec 2026: a PICKED start's `/prefetch` (`exact: true`) also warms its wind forecast
+  (`wind.prefetch_forecast`; a map-area point wouldn't match the plan's start, so it
+  skips that), and concurrent fetches of the same forecast join one request
+  (`wind._forecast_inflight`). `classify` starts alongside the wind fetch, and refine
+  climbs its top seeds in parallel (same result order). Tests: `tests/test_plan_speed.py`.
 - **Spur trimming** (Oct 2026, GAME_PLAN item 5): `routing._trim_spurs` cuts "ride in and
   straight back out" stretches from every built route except out-and-back (whose return
   is one deliberate retrace). It pairs points at EQUAL DISTANCE before/after a fold (not

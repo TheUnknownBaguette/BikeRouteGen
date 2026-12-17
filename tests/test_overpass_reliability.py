@@ -142,14 +142,18 @@ def test_prefetch_endpoint_starts_the_lookup():
     import webapp
     started = []
     saved = planner.prefetch_area
-    planner.prefetch_area = lambda lat, lng, km: started.append((lat, lng, km))
+    planner.prefetch_area = (lambda lat, lng, km, exact=False:
+                             started.append((lat, lng, km, exact)))
     try:
         client = webapp.app.test_client()
         ok = client.post("/prefetch", json={"lat": 40.11, "lng": -88.24, "km": 56})
+        picked = client.post("/prefetch", json={"lat": 40.1, "lng": -88.2, "km": 56,
+                                                "exact": True})
         bad = client.post("/prefetch", json={"lat": "x"})
     finally:
         planner.prefetch_area = saved
-    assert ok.status_code == 202 and started == [(40.11, -88.24, 56.0)]
+    assert ok.status_code == 202 and picked.status_code == 202
+    assert started == [(40.11, -88.24, 56.0, False), (40.1, -88.2, 56.0, True)]
     assert bad.status_code == 400
 
 

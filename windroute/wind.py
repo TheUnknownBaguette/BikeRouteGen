@@ -74,13 +74,36 @@ OPEN_METEO_TIMEOUT_S = 6     # it answers in ~1 s; a slow moment is better retri
 OPEN_METEO_TRIES = 2
 
 
+_forecast_inflight: dict = {}                 # key -> Event set when that fetch ends
+
+
 def _open_meteo_hourlies(points):
+    """Hourly forecast per point, from the shared cache when fresh. A fetch already
+    running for the same points (a prefetch, or a parallel plan) is joined rather
+    than repeated."""
     key = tuple((round(a, 3), round(b, 3)) for a, b in points)
-    now = time.monotonic()
     with _forecast_lock:
         hit = _forecast_cache.get(key)
-        if hit and now - hit[0] < FORECAST_CACHE_TTL_S:
+        if hit and time.monotonic() - hit[0] < FORECAST_CACHE_TTL_S:
             return hit[1]
+        running = _forecast_inflight.get(key)
+        if running is None:
+            _forecast_inflight[key] = threading.Event()
+    if running is not None:
+        running.wait(OPEN_METEO_TIMEOUT_S * OPEN_METEO_TRIES + 1)
+        with _forecast_lock:
+            hit = _forecast_cache.get(key)
+        if hit:
+            return hit[1]
+        return _fetch_open_meteo(points, key)   # the joined fetch failed: try ourselves
+    try:
+        return _fetch_open_meteo(points, key)
+    finally:
+        with _forecast_lock:
+            _forecast_inflight.pop(key).set()
+
+
+def _fetch_open_meteo(points, key):
     last = None
     for _ in range(OPEN_METEO_TRIES):
         try:
@@ -113,14 +136,26 @@ def _open_meteo_hourlies(points):
     return hourlies
 
 
-def _wind_from_open_meteo(lat: float, lng: float, when: dt.datetime,
-                         radius_km: float = None) -> Wind:
+def _field_points(lat, lng, radius_km=None):
+    """The start plus the wind-field ring for a ride of reach `radius_km`."""
     points = [(lat, lng)]
     if radius_km:
         ring = max(FIELD_RING_MIN_KM, round(radius_km * FIELD_RING_FRAC
                                             / FIELD_RING_STEP_KM) * FIELD_RING_STEP_KM)
         points += [_destination(lat, lng, i * 360.0 / FIELD_RING_POINTS, ring)
                    for i in range(FIELD_RING_POINTS)]
+    return points
+
+
+def prefetch_forecast(lat: float, lng: float, radius_km: float = None):
+    """Fetch (and cache) the forecast a plan from exactly (lat, lng) with this reach
+    will ask for, so pressing Plan skips the wait. Raises on failure."""
+    _open_meteo_hourlies(_field_points(lat, lng, radius_km))
+
+
+def _wind_from_open_meteo(lat: float, lng: float, when: dt.datetime,
+                         radius_km: float = None) -> Wind:
+    points = _field_points(lat, lng, radius_km)
     hourlies = _open_meteo_hourlies(points)
     w = _wind_from_hourly(hourlies[0], when)
     w.field = _field_from_hourlies(points, hourlies, when)

@@ -319,7 +319,7 @@ function wrPicked(lat, lng, label) {
   var timer = null, last = '';
   function where() {
     var lat = parseFloat(pLat && pLat.value), lng = parseFloat(pLng && pLng.value);
-    if (isFinite(lat) && isFinite(lng)) return { lat: lat, lng: lng };
+    if (isFinite(lat) && isFinite(lng)) return { lat: lat, lng: lng, exact: true };
     var zoom = window.wrMapZoom && window.wrMapZoom();
     var c = window.wrMapCenter && window.wrMapCenter();
     return (c && zoom >= 10) ? { lat: c.lat, lng: c.lng } : null;
@@ -329,11 +329,14 @@ function wrPicked(lat, lng, label) {
     if (!p || !(d > 0)) return;
     var unit = document.querySelector('input[name="unit"]:checked');
     var km = d * (unit && unit.value === 'km' ? 1 : 1.609344);
-    var key = (p.lat / 0.05).toFixed(0) + ',' + (p.lng / 0.05).toFixed(0) + ',' + Math.round(km / 8);
+    // a picked start also warms its wind forecast, which is keyed to the exact point
+    var key = (p.exact ? p.lat.toFixed(4) + ',' + p.lng.toFixed(4)
+                       : (p.lat / 0.05).toFixed(0) + ',' + (p.lng / 0.05).toFixed(0))
+              + ',' + Math.round(km / 8);
     if (key === last) return;
     last = key;
     fetch('/prefetch', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                         body: JSON.stringify({ lat: p.lat, lng: p.lng, km: km }) })
+                         body: JSON.stringify({ lat: p.lat, lng: p.lng, km: km, exact: !!p.exact }) })
       .catch(function () {});
   }
   function soon() { clearTimeout(timer); timer = setTimeout(send, 900); }

@@ -98,6 +98,10 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # The speed-limit lookup only needs the start and the ride's reach, so it runs
     # in the background while the wind and the routes are fetched.
     fast_job = _start_fast_roads(lat, lng, target_km) if fast_roads else None
+    # The terrain read (classify, below) doesn't need the wind either, so it starts
+    # now and runs alongside the forecast fetch.
+    region_job = (_background.submit(regions.classify_region, (lat, lng))
+                  if classify else None)
     wind = engine.get_wind(lat, lng, when, radius_km=target_km)
     if not wind.known:
         notes.append("wind: couldn't fetch a forecast for this location — planned "
@@ -114,8 +118,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # computes + surfaces the archetype (a note + PlanResult.region).
     region = None
     archetype = None
-    if classify:
-        region = regions.classify_region((lat, lng))   # structured field; front-ends render it
+    if region_job is not None:
+        region = region_job.result()        # structured field; front-ends render it
         archetype = region.archetype
 
     # Archetype-keyed tuning (Task 2): route-score weights, loop geometry, and the
@@ -448,14 +452,20 @@ def _start_fast_roads(lat, lng, target_km):
                               target_km * FAST_REACH_FRAC + 1.0)
 
 
-def prefetch_area(lat, lng, target_km):
+def prefetch_area(lat, lng, target_km, exact=False):
     """Start the road lookup for a ride from (lat, lng) before Plan is pressed.
 
     The plan form calls this (via /prefetch) when the start or distance changes, so
     the slow OSM read is usually cached - or already running, which a plan then
-    joins - by the time the rider plans. Fire and forget: failures are ignored."""
+    joins - by the time the rider plans. With `exact` (a picked start, which the
+    plan will use as-is) the wind forecast for that start is fetched too; a map-area
+    point wouldn't match the plan's start, so it skips that. Fire and forget:
+    failures are ignored."""
     job = _start_fast_roads(lat, lng, target_km)
     job.add_done_callback(lambda f: f.exception())       # read it so it isn't logged
+    if exact:
+        wjob = _background.submit(engine.prefetch_forecast, lat, lng, target_km)
+        wjob.add_done_callback(lambda f: f.exception())
     return job
 
 
@@ -585,10 +595,15 @@ def _refine_candidates(cands, ranked, *, api_key, ride_type, wind, target_km,
     if not refinable:
         return ""
     improved = used = 0
-    for seed in refinable:
-        best, calls = engine.refine_candidate(
-            seed, api_key, profile, target_km, tolerance_km, score_fn,
-            max_calls=REFINE_CALLS_EACH)
+    # Each seed's hill-climb is a serial chain of ORS calls on its own copies (the
+    # seed itself isn't touched), so the seeds climb side by side; results are read
+    # back in rank order, so the outcome matches the one-at-a-time version.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(refinable)) as ex:
+        jobs = [ex.submit(engine.refine_candidate, seed, api_key, profile, target_km,
+                          tolerance_km, score_fn, max_calls=REFINE_CALLS_EACH)
+                for seed in refinable]
+        results = [j.result() for j in jobs]
+    for seed, (best, calls) in zip(refinable, results):
         used += calls
         if best is not seed:
             cands[cands.index(seed)] = best

@@ -283,7 +283,7 @@ def prefetch():
         return jsonify({"ok": False}), 400
     if _rate_limited("prefetch:" + _client_ip()):
         return jsonify({"ok": False}), 429
-    planner.prefetch_area(lat, lng, km)
+    planner.prefetch_area(lat, lng, km, exact=data.get("exact") is True)
     return jsonify({"ok": True}), 202
 
 
