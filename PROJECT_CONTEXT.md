@@ -453,6 +453,20 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   skips that), and concurrent fetches of the same forecast join one request
   (`wind._forecast_inflight`). `classify` starts alongside the wind fetch, and refine
   climbs its top seeds in parallel (same result order). Tests: `tests/test_plan_speed.py`.
+  Every plan logs `plan ok: N ORS calls ...; geocode 0.31s, wind ..., total 5.70s`
+  (`PlanResult.timings` via `planner._Stopwatch`); `app.logger` is set to INFO so it
+  shows on Render (Flask hid INFO before, so the old "plan ok" line never appeared).
+- **Address search** (Dec 2026): OSM lacks most residential house numbers, so a typed
+  "1004 W Clark St" got only the street (or "1004" on another street/state). Now a
+  US house-number query with no exact match asks the free **US Census geocoder**
+  (`geocode._census_from_photon`) for that number on the Photon street(s) matching
+  the typed street (`street_core` / `same_street` / `exact_address`), up to 2 towns in
+  parallel (Clark St runs through Champaign AND Urbana). If Photon didn't return the
+  street, the street alone is looked up near the map first (~3 s total, ~2 s with the
+  town typed). The typed-address Plan path uses the same check, so it no longer
+  accepts "1004 W Main St" for "1004 W Clark St". House-number queries skip the
+  Open-Meteo town fallback; Photon timeout 5 -> 3 s. Outside the US: unchanged.
+  Tests: `tests/test_address_search.py`.
 - **Spur trimming** (Oct 2026, GAME_PLAN item 5): `routing._trim_spurs` cuts "ride in and
   straight back out" stretches from every built route except out-and-back (whose return
   is one deliberate retrace). It pairs points at EQUAL DISTANCE before/after a fold (not

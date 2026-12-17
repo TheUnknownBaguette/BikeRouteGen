@@ -1,6 +1,7 @@
 """Geocoding + type-ahead place suggestions (Open-Meteo / Nominatim / Photon)."""
 from __future__ import annotations
 
+import concurrent.futures
 import re
 import threading
 import time
@@ -11,6 +12,12 @@ import requests
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 PHOTON_URL = "https://photon.komoot.io/api"   # OSM geocoder built for type-ahead
+# US Census geocoder: free, no key, knows nearly every US house number (OSM often
+# lacks suburban ones). Needs the street plus a town/state, so it only backs up a
+# Photon street match (which supplies them).
+CENSUS_URL = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress"
+PHOTON_TIMEOUT_S = 3      # answers in ~1 s; past this, fail fast and fall back
+CENSUS_TIMEOUT_S = 4
 # Sent to every outside service. Nominatim, the OSM tile servers and the US NWS all
 # ask for a User-Agent that names the app and gives a way to reach its maintainer.
 USER_AGENT = ("windroute/0.1 (cycling route planner; "
@@ -37,6 +44,38 @@ def house_number(place: str):
     """The leading house number of an address ("233 S Wacker Dr" -> "233"), or None."""
     m = re.match(r"\s*(\d+[A-Za-z]?)\s+\S", place or "")
     return m.group(1) if m else None
+
+
+_DIRECTIONS = {"n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east",
+               "west", "northeast", "northwest", "southeast", "southwest"}
+
+
+def street_core(place: str):
+    """The street's name word in a typed address ("1004 W Clark St" -> "clark"),
+    skipping the house number and any direction; None if there isn't one yet."""
+    words = re.findall(r"[a-z0-9]+", (place or "").lower())
+    if words and house_number(place) and words[0] == house_number(place).lower():
+        words = words[1:]
+    for w in words:
+        if w not in _DIRECTIONS:
+            return w
+    return None
+
+
+def same_street(place: str, label: str):
+    """True when `label`'s street plausibly is the one typed in `place` (its name
+    word starts one of the label's first-part words), so "1004 W Clark St" doesn't
+    accept "1004 West Main Street"."""
+    core = street_core(place)
+    if not core:
+        return True
+    first = (label or "").split(",", 1)[0].lower()
+    return any(w.startswith(core) for w in re.findall(r"[a-z0-9]+", first))
+
+
+def exact_address(place: str, label: str):
+    """True when `label` carries the typed house number on the typed street."""
+    return not missing_house_number(place, label) and same_street(place, label)
 
 
 def missing_house_number(place: str, label: str):
@@ -80,13 +119,17 @@ def geocode(place: str, near=None):
             except (TypeError, ValueError, IndexError):
                 bias = None
         street_only = None
-        for item in _suggest_photon(place, 5, bias):
-            if not num or not missing_house_number(place, item["label"]):
+        photon = _suggest_photon(place, 5, bias)
+        for item in photon:
+            if not num or exact_address(place, item["label"]):
                 return item["lat"], item["lng"], item["label"]
-            street_only = street_only or item
+            if same_street(place, item["label"]):
+                street_only = street_only or item
+        for item in _census_from_photon(place, photon, bias)[:1]:   # US house numbers
+            return item["lat"], item["lng"], item["label"]
         try:
             hit = _geocode_nominatim(place)
-            if not num or not missing_house_number(place, hit[2]):
+            if not num or exact_address(place, hit[2]):
                 return hit
             street_only = street_only or {"lat": hit[0], "lng": hit[1], "label": hit[2]}
         except (ValueError, requests.RequestException):
@@ -209,8 +252,15 @@ def suggest_places(query: str, count: int = 6, near=None):
     if hit is not None and time.time() - hit[0] < SUGGEST_TTL_S:
         return hit[1]
     items = _suggest_photon(q, count, bias)
-    if not items:
+    if house_number(q) and not any(exact_address(q, it["label"]) for it in items):
+        # OSM is missing this house number: ask the Census geocoder for it on the
+        # street Photon found, and put the exact address first.
+        found = _census_from_photon(q, items, bias)
+        seen = {it["label"].lower() for it in found}
+        items = found + [it for it in items if it["label"].lower() not in seen]
+    if not items and not house_number(q):     # a town search can't match an address
         items = _suggest_openmeteo(q, count)
+    items = [{k: v for k, v in it.items() if not k.startswith("_")} for it in items][:count]
     if items:                                   # don't cache an outage
         with _SUGGEST_LOCK:                     # the web server runs several threads
             while len(_SUGGEST_CACHE) >= SUGGEST_CACHE_MAX:
@@ -233,7 +283,7 @@ def _suggest_photon(query: str, count: int, bias=None):
         params.update(lat=bias[0], lon=bias[1])
     try:
         r = requests.get(PHOTON_URL, params=params,
-                         headers={"User-Agent": USER_AGENT}, timeout=5)
+                         headers={"User-Agent": USER_AGENT}, timeout=PHOTON_TIMEOUT_S)
         r.raise_for_status()
         features = r.json().get("features") or []
     except (requests.RequestException, ValueError):
@@ -247,7 +297,86 @@ def _suggest_photon(query: str, count: int, bias=None):
         label = _photon_label(props)
         if label and label.lower() not in seen:
             seen.add(label.lower())
-            out.append({"label": label, "lat": coords[1], "lng": coords[0]})
+            out.append({"label": label, "lat": coords[1], "lng": coords[0],
+                        # internal (stripped before it reaches the page): the parts
+                        # a Census lookup of this street needs
+                        "_street": props.get("street") or props.get("name"),
+                        "_city": (props.get("city") or props.get("town")
+                                  or props.get("village")),
+                        "_state": props.get("state"),
+                        "_cc": (props.get("countrycode") or "").upper()})
+    return out
+
+
+CENSUS_TOWNS = 2          # same-named streets in this many nearby towns get looked up
+
+
+def _census_from_photon(query: str, photon_items, bias=None, limit: int = 3):
+    """Exact US addresses for a typed house number that OSM lacks: the Census
+    geocoder, asked for that number on the Photon streets that match the typed one
+    (Photon supplies the town + state it needs). A street that runs through two
+    towns (W Clark St in Champaign and Urbana) is looked up in both, side by side,
+    so the rider can pick. When the address search found no such street (Photon
+    ranks "1004" elsewhere above the right street with the number missing), the
+    street alone is looked up near `bias` first. [] when the query has no house
+    number, no matching US street turns up, or Census has nothing / fails."""
+    num = house_number(query)
+    if not num or not street_core(query):
+        return []
+
+    def streets(items):
+        out, towns = [], set()
+        for it in items:
+            if (it.get("_cc") == "US" and it.get("_street") and it.get("_state")
+                    and same_street(query, it["_street"])):
+                town = (it.get("_city") or "").lower()
+                if town not in towns:
+                    towns.add(town)
+                    out.append(it)
+        return out[:CENSUS_TOWNS]
+    found = streets(photon_items)
+    if not found:
+        rest = re.sub(r"^\s*\d+[A-Za-z]?\s+", "", query)
+        found = streets(_suggest_photon(rest, 5, bias))
+    if not found:
+        return []
+    if len(found) == 1:
+        groups = [_census_lookup(num, found[0])]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(found)) as ex:
+            groups = list(ex.map(lambda st: _census_lookup(num, st), found))
+    out, seen = [], set()
+    for item in (it for g in groups for it in g):      # in Photon's (nearest) order
+        if item["label"].lower() not in seen:
+            seen.add(item["label"].lower())
+            out.append(item)
+    return out[:limit]
+
+
+def _census_lookup(num, street):
+    """Census matches for house `num` on a Photon `street` item; [] on failure."""
+    line = ", ".join(p for p in (f"{num} {street['_street']}", street.get("_city"),
+                                 street["_state"]) if p)
+    try:
+        r = requests.get(CENSUS_URL, params={"address": line,
+                                             "benchmark": "Public_AR_Current",
+                                             "format": "json"},
+                         headers={"User-Agent": USER_AGENT}, timeout=CENSUS_TIMEOUT_S)
+        r.raise_for_status()
+        matches = r.json()["result"]["addressMatches"]
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return []
+    out = []
+    for m in matches:
+        try:
+            lat, lng = float(m["coordinates"]["y"]), float(m["coordinates"]["x"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        parts = [p.strip() for p in m.get("matchedAddress", "").split(",")]
+        city = parts[1].title() if len(parts) > 1 else street.get("_city")
+        label = ", ".join(p for p in (f"{num} {street['_street']}", city,
+                                      street["_state"], "United States") if p)
+        out.append({"label": label, "lat": lat, "lng": lng})
     return out
 
 
