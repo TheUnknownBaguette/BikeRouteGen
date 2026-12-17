@@ -414,8 +414,9 @@ table.cmp tr.active td { background: var(--brand-soft); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
 
 /* planning overlay: dim to focus (a modal wait), the card materializes in */
-.loading { inset: 0; display: grid; place-items: center; background: rgba(12, 20, 34, .32);
-  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition: opacity .3s; }
+.loading { inset: 0; display: grid; place-items: center; background: rgba(12, 20, 34, .55);
+  /* no backdrop-filter: the spinner would force a full-screen re-blur every frame (GPU hog) */
+  transition: opacity .3s; }
 @starting-style { .loading { opacity: 0; } }
 .loading[hidden] { display: none; }
 .loading .box { padding: 22px 26px; min-width: 300px; text-align: center; background: var(--mat-regular);
