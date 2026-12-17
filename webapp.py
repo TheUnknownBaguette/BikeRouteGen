@@ -268,7 +268,9 @@ def suggest():
         pass
     items = engine.suggest_places(request.args.get("q", "")[:80], count=6, near=near)
     resp = jsonify(items)
-    resp.headers["Cache-Control"] = "private, max-age=600"   # retyping = instant
+    # Retyping = instant. An empty answer isn't kept: it may be a passing outage, and
+    # the browser would otherwise show "nothing found" for that text for 10 minutes.
+    resp.headers["Cache-Control"] = "private, max-age=600" if items else "no-store"
     return resp
 
 

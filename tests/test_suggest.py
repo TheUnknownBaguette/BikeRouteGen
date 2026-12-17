@@ -64,6 +64,9 @@ def test_suggest_endpoint_forwards_map_area():
         assert "max-age" in r.headers["Cache-Control"]
         client.get("/suggest?q=Mok&lat=999&lng=x")      # junk bias is ignored
         assert seen["near"] is None
+        webapp.engine.suggest_places = lambda q, count=6, near=None: []
+        empty = client.get("/suggest?q=Nowhere")
+        assert empty.headers["Cache-Control"] == "no-store"   # never cache "nothing"
     finally:
         webapp.engine.suggest_places = saved
 
