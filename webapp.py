@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hmac
+import logging
 import math
 import os
 import re
@@ -31,6 +32,9 @@ from windroute import engine, render, planner, rwgps, cues
 from windroute import club as clubmod
 
 app = Flask(__name__)
+# Flask's logger inherits WARNING from the root logger outside debug mode, which
+# hid the per-plan "plan ok" line (ORS calls + stage timings). Show INFO and up.
+app.logger.setLevel(logging.INFO)
 # Cache-buster for our own CSS/JS: changes on every (re)start, i.e. every deploy, so
 # browsers never run a new page against a stale stylesheet or script.
 app.jinja_env.globals["asset_v"] = str(int(time.time()))
@@ -371,8 +375,9 @@ def plan():
 
     # Observability (Task C2): per-plan ORS usage + process total, so a hosted
     # instance can see how fast it's burning the ~2000/day free-tier quota.
-    app.logger.info("plan ok: %d ORS calls (process total %d)",
-                    result.ors_calls, engine.ors_call_total())
+    # Stage timings show where a slow plan spent its time (mostly outside services).
+    app.logger.info("plan ok: %d ORS calls (process total %d); %s",
+                    result.ors_calls, engine.ors_call_total(), result.timing_line())
 
     _sweep_old_files()
     token = uuid.uuid4().hex[:8]

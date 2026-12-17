@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import time
 from dataclasses import dataclass, field, replace
 
 from dateutil import parser as dateparser
@@ -40,6 +41,28 @@ class PlanResult:
     region: "regions.RegionProfile | None" = None   # terrain archetype (when classify=True)
     data_confidence: str = "ok"  # "ok" | "low" | "ors-baseline" (Task 5 degradation)
     ors_calls: int = 0           # ORS directions calls this plan made (best-effort; Task C2)
+    timings: dict = field(default_factory=dict)  # stage -> seconds, in pipeline order + "total"
+
+    def timing_line(self) -> str:
+        """'geocode 0.31s, wind 1.20s, ... total 6.42s' for logs."""
+        return ", ".join(f"{k} {v:.2f}s" for k, v in self.timings.items())
+
+
+class _Stopwatch:
+    """Wall-clock per pipeline stage. `lap(name)` books the time since the last lap
+    to `name` (adding to it if the stage comes up twice)."""
+
+    def __init__(self):
+        self.t0 = self.last = time.perf_counter()
+        self.laps: dict = {}
+
+    def lap(self, name):
+        now = time.perf_counter()
+        self.laps[name] = self.laps.get(name, 0.0) + now - self.last
+        self.last = now
+
+    def result(self):
+        return {**self.laps, "total": time.perf_counter() - self.t0}
 
 
 def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
@@ -87,6 +110,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             if str(start).lower() == "now" else dateparser.parse(start))
 
     notes: list = []
+    sw = _Stopwatch()
     lat, lng, label = engine.geocode(location, near=near)
     num = engine.missing_house_number(location, label)
     if num and not location_label:
@@ -102,6 +126,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # now and runs alongside the forecast fetch.
     region_job = (_background.submit(regions.classify_region, (lat, lng))
                   if classify else None)
+    sw.lap("geocode")
     wind = engine.get_wind(lat, lng, when, radius_km=target_km)
     if not wind.known:
         notes.append("wind: couldn't fetch a forecast for this location — planned "
@@ -116,11 +141,13 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # Off by default and DELIBERATELY does not feed scoring/zone weights yet — that
     # wiring is Task 2, gated so grid-farmland stays byte-identical. For now it only
     # computes + surfaces the archetype (a note + PlanResult.region).
+    sw.lap("wind")
     region = None
     archetype = None
     if region_job is not None:
         region = region_job.result()        # structured field; front-ends render it
         archetype = region.archetype
+        sw.lap("classify")                  # only the wait left after the wind fetch
 
     # Archetype-keyed tuning (Task 2): route-score weights, loop geometry, and the
     # default shape set adapt to the terrain. When classify is off, archetype is
@@ -156,6 +183,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             notes.append(note)
         if zone:
             shape_list = shape_list + ["staging"]
+        sw.lap("ride_area")
 
     # Aim the candidates where the forecast wind is best ridden: into the wind
     # when it holds, but e.g. tailwind-out when it's going to die before you'd
@@ -184,6 +212,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                          f"fit this distance (loops counted both ways round)")
         for c in cands:
             c.club_frac = club.club_frac(c.coords, club_start)
+    sw.lap("routes")
 
     mode = surface_source.lower()
     coverage = None
@@ -205,6 +234,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             pnote = f"{prov.name} unavailable ({exc}); kept baseline"
         if pnote:
             notes.append(f"surface[{prov.name}]: {pnote}")
+    sw.lap("surface")
 
     # Fast / multi-lane roads from OSM speed limits and lanes (GAME_PLAN item 4).
     # Optional: a slow or failed lookup leaves the ranking on ORS road class alone.
@@ -213,6 +243,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         note, fast_src = _apply_fast_roads(cands, fast_job)
         if note:
             notes.append(note)
+        sw.lap("traffic")                   # the wait left on the background lookup
 
     # Graceful degradation: when surface data is thin, say so rather than returning
     # a confidently-wrong gravel estimate.
@@ -225,6 +256,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         note, corr_cache = _apply_corrections(cands, corrections_file)
         if note:
             notes.append(note)
+        sw.lap("corrections")
 
     # Volume-first busy reframe (Task 4a): when adapting to terrain, normalize the
     # arterial penalty against the corridor's *unavoidable* arterial level (the
@@ -242,6 +274,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     ranked = engine.evaluate(cands, wind, ride_type, target_km, tolerance_km,
                              weights=weights, busy_baseline=busy_baseline,
                              speed_mph=speed_mph)
+    sw.lap("score")
 
     # Local-search refinement (Task 6): squeeze more score out of the top few
     # candidates by nudging their corners and re-routing, keeping moves that raise
@@ -261,6 +294,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         ranked = engine.evaluate(cands, wind, ride_type, target_km, tolerance_km,
                                  weights=weights, busy_baseline=busy_baseline,
                                  speed_mph=speed_mph)
+        sw.lap("refine")
 
     options = engine.select_route_options(ranked, wind, ride_type, target_km,
                                           n_alternatives=n_alternatives)
@@ -273,7 +307,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
                       ranked=ranked, options=options, notes=notes, surface_mode=mode,
                       region=region, data_confidence=data_confidence,
-                      ors_calls=engine.ors_call_total() - ors_start)
+                      ors_calls=engine.ors_call_total() - ors_start,
+                      timings={**sw.result()})
 
 
 # --------------------------------------------------------------------------- #

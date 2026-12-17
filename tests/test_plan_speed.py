@@ -84,3 +84,16 @@ def test_refine_runs_seeds_side_by_side(monkeypatch):
     assert peak[0] == min(planner.REFINE_TOP, 3) > 1
     assert [c.n for c in cands] == [0, 11, 2]          # improved seed swapped in place
     assert "1 improved" in note and "6 extra ORS calls" in note
+
+
+def test_stopwatch_books_each_stage_and_total(monkeypatch):
+    ticks = iter([0.0, 1.0, 1.5, 4.0, 4.25])
+    monkeypatch.setattr(planner.time, "perf_counter", lambda: next(ticks))
+    sw = planner._Stopwatch()          # t0 = 0.0
+    sw.lap("geocode")                  # 1.0
+    sw.lap("wind")                     # 1.5
+    sw.lap("geocode")                  # 4.0: a repeat stage adds up
+    t = sw.result()                    # total at 4.25
+    assert t == {"geocode": 3.5, "wind": 0.5, "total": 4.25}
+    line = planner.PlanResult("x", None, None, None, [], [], timings=t).timing_line()
+    assert line == "geocode 3.50s, wind 0.50s, total 4.25s"
