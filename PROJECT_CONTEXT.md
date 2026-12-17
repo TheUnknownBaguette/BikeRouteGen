@@ -467,6 +467,16 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   accepts "1004 W Main St" for "1004 W Clark St". House-number queries skip the
   Open-Meteo town fallback; Photon timeout 5 -> 3 s. Outside the US: unchanged.
   Tests: `tests/test_address_search.py`.
+  **Photon fails on the hosted site** (found 2026-12-17: routes.illinicycling.org
+  `/suggest` gave Open-Meteo-format town labels and [] for every street address;
+  Photon answers 403 to some clients, so Render's IP is likely refused). Failures are
+  now logged (`Photon address search failed (<status>)`, once a minute). Backup that
+  needs no Photon: `geocode._census_direct` asks Census with the typed text, and if
+  no town was typed, again with the map's state (`_state_at`, Census coordinates ->
+  state, cached per 0.1 deg cell). Street candidates are ranked by `_street_coverage`
+  so "Diamond Lane" no longer rides along with "Diamond Point Lane". Outside the US
+  with Photon down, only town names work: a keyed autocomplete (Geoapify / LocationIQ
+  free tier) would be the next step if that matters.
 - **Spur trimming** (Oct 2026, GAME_PLAN item 5): `routing._trim_spurs` cuts "ride in and
   straight back out" stretches from every built route except out-and-back (whose return
   is one deliberate retrace). It pairs points at EQUAL DISTANCE before/after a fold (not

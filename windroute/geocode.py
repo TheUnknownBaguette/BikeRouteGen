@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import re
 import threading
 import time
@@ -18,6 +19,10 @@ PHOTON_URL = "https://photon.komoot.io/api"   # OSM geocoder built for type-ahea
 CENSUS_URL = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress"
 PHOTON_TIMEOUT_S = 3      # answers in ~1 s; past this, fail fast and fall back
 CENSUS_TIMEOUT_S = 4
+CENSUS_STATE_URL = "https://geocoding.geo.census.gov/geocoder/geographies/coordinates"
+
+_log = logging.getLogger(__name__)
+_photon_warned = [0.0]    # last time a Photon failure was logged (once a minute)
 # Sent to every outside service. Nominatim, the OSM tile servers and the US NWS all
 # ask for a User-Agent that names the app and gives a way to reach its maintainer.
 USER_AGENT = ("windroute/0.1 (cycling route planner; "
@@ -73,6 +78,23 @@ def same_street(place: str, label: str):
     return any(w.startswith(core) for w in re.findall(r"[a-z0-9]+", first))
 
 
+_SUFFIXES = {"st", "street", "ave", "av", "avenue", "rd", "road", "ln", "lane", "dr",
+             "drive", "ct", "court", "blvd", "boulevard", "way", "pl", "place", "cir",
+             "circle", "ter", "terrace", "pkwy", "parkway", "hwy", "highway", "trl",
+             "trail"}
+
+
+def _street_coverage(place: str, street: str):
+    """How many of `street`'s name words (not directions or suffixes like Lane)
+    appear in the typed `place`; ranks "Diamond Point Lane" above "Diamond Lane"
+    for "7 diamond point lane"."""
+    typed = re.findall(r"[a-z0-9]+", (place or "").lower())
+    names = [w for w in re.findall(r"[a-z0-9]+", (street or "").lower())
+             if w not in _DIRECTIONS and w not in _SUFFIXES]
+    return sum(1 for w in names
+               if any(t == w or (len(t) >= 3 and w.startswith(t)) for t in typed))
+
+
 def exact_address(place: str, label: str):
     """True when `label` carries the typed house number on the typed street."""
     return not missing_house_number(place, label) and same_street(place, label)
@@ -125,7 +147,8 @@ def geocode(place: str, near=None):
                 return item["lat"], item["lng"], item["label"]
             if same_street(place, item["label"]):
                 street_only = street_only or item
-        for item in _census_from_photon(place, photon, bias)[:1]:   # US house numbers
+        for item in (_census_from_photon(place, photon, bias)
+                     or _census_direct(place, bias))[:1]:            # US house numbers
             return item["lat"], item["lng"], item["label"]
         try:
             hit = _geocode_nominatim(place)
@@ -255,7 +278,7 @@ def suggest_places(query: str, count: int = 6, near=None):
     if house_number(q) and not any(exact_address(q, it["label"]) for it in items):
         # OSM is missing this house number: ask the Census geocoder for it on the
         # street Photon found, and put the exact address first.
-        found = _census_from_photon(q, items, bias)
+        found = _census_from_photon(q, items, bias) or _census_direct(q, bias)
         seen = {it["label"].lower() for it in found}
         items = found + [it for it in items if it["label"].lower() not in seen]
     if not items and not house_number(q):     # a town search can't match an address
@@ -286,7 +309,11 @@ def _suggest_photon(query: str, count: int, bias=None):
                          headers={"User-Agent": USER_AGENT}, timeout=PHOTON_TIMEOUT_S)
         r.raise_for_status()
         features = r.json().get("features") or []
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError) as exc:
+        if time.time() - _photon_warned[0] > 60:     # visible in the host's logs
+            _photon_warned[0] = time.time()
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            _log.warning("Photon address search failed (%s): %s", status, exc)
         return []
     out, seen = [], set()
     for feat in features:
@@ -333,7 +360,9 @@ def _census_from_photon(query: str, photon_items, bias=None, limit: int = 3):
                 if town not in towns:
                     towns.add(town)
                     out.append(it)
-        return out[:CENSUS_TOWNS]
+        best = max((_street_coverage(query, it["_street"]) for it in out), default=0)
+        return [it for it in out
+                if _street_coverage(query, it["_street"]) == best][:CENSUS_TOWNS]
     found = streets(photon_items)
     if not found:
         rest = re.sub(r"^\s*\d+[A-Za-z]?\s+", "", query)
@@ -378,6 +407,79 @@ def _census_lookup(num, street):
                                       street["_state"], "United States") if p)
         out.append({"label": label, "lat": lat, "lng": lng})
     return out
+
+
+def _census_direct(query: str, bias=None, limit: int = 3):
+    """The Census geocoder asked with the typed address itself — works with no
+    Photon at all (it refuses some hosts) whenever a town, state or ZIP is typed.
+    With none typed, the state the map is showing (`bias`) is added and it tries
+    again. [] for non-addresses or on failure."""
+    if not house_number(query) or not street_core(query):
+        return []
+    out = _census_line(query, limit)
+    if not out and bias is not None:
+        state = _state_at(bias)
+        if state:
+            out = _census_line(f"{query}, {state}", limit)
+    return out
+
+
+def _census_line(line: str, limit: int):
+    try:
+        r = requests.get(CENSUS_URL, params={"address": line,
+                                             "benchmark": "Public_AR_Current",
+                                             "format": "json"},
+                         headers={"User-Agent": USER_AGENT}, timeout=CENSUS_TIMEOUT_S)
+        r.raise_for_status()
+        matches = r.json()["result"]["addressMatches"]
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return []
+    out = []
+    for m in matches[:limit]:
+        try:
+            lat, lng = float(m["coordinates"]["y"]), float(m["coordinates"]["x"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        parts = [p.strip() for p in m.get("matchedAddress", "").split(",")]
+        if len(parts) < 3:
+            continue
+        label = ", ".join([_nice_case(parts[0]), _nice_case(parts[1]), parts[2],
+                           "United States"])
+        out.append({"label": label, "lat": lat, "lng": lng})
+    return out
+
+
+def _nice_case(text: str):
+    """'1004 W CLARK ST' -> '1004 W Clark St'; '2ND' -> '2nd'; 'NE' stays."""
+    def fix(w):
+        if re.fullmatch(r"\d+[A-Z]*", w):
+            return w.lower()
+        return w if w.lower() in _DIRECTIONS and len(w) <= 2 else w.capitalize()
+    return " ".join(fix(w) for w in text.split())
+
+
+_STATE_CACHE: dict = {}       # ~10 km cell -> state code (or None), never changes
+
+
+def _state_at(bias):
+    """US state code at (lat, lng) from the Census, cached per ~10 km cell."""
+    cell = (round(bias[0], 1), round(bias[1], 1))
+    if cell in _STATE_CACHE:
+        return _STATE_CACHE[cell]
+    try:
+        r = requests.get(CENSUS_STATE_URL, params={
+            "x": cell[1], "y": cell[0], "benchmark": "Public_AR_Current",
+            "vintage": "Current_Current", "layers": "States", "format": "json"},
+            headers={"User-Agent": USER_AGENT}, timeout=CENSUS_TIMEOUT_S)
+        r.raise_for_status()
+        states = r.json()["result"]["geographies"].get("States") or []
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return None                              # not cached: try again next time
+    code = states[0].get("STUSAB") if states else None   # None outside the US
+    if len(_STATE_CACHE) > 4000:
+        _STATE_CACHE.clear()
+    _STATE_CACHE[cell] = code
+    return code
 
 
 def _photon_label(props: dict) -> str:

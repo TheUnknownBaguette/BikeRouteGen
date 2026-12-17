@@ -28,8 +28,13 @@ class _Resp:
 
 
 def _setup(monkeypatch, photon_items, census=CENSUS_HIT):
+    """Photon returns `photon_items`; the street-based Census lookup answers
+    `census`. The direct (typed-text) Census lookup is recorded as ("direct", q)
+    and finds nothing, unless a test swaps it."""
     sent = []
     monkeypatch.setattr(geocode, "_suggest_photon", lambda q, c, bias=None: list(photon_items))
+    monkeypatch.setattr(geocode, "_census_direct",
+                        lambda q, bias=None: sent.append(("direct", q)) or [])
     monkeypatch.setattr(geocode, "_suggest_openmeteo",
                         lambda q, c: sent.append("openmeteo") or [])
 
@@ -71,13 +76,15 @@ def test_outside_us_or_no_street_skips_census(monkeypatch):
     geocode.suggest_places("1004 W Clark St")
     sent2 = _setup(monkeypatch, [CLARK])
     geocode.suggest_places("1004 W")                                   # no street word yet
-    assert sent == [] and sent2 == []
+    # no street-based lookup; only the direct one (which itself skips non-US / no street)
+    assert sent == [("direct", "1004 W Clark St")]
+    assert sent2 == [("direct", "1004 W")]
 
 
 def test_address_never_falls_back_to_town_search(monkeypatch):
     sent = _setup(monkeypatch, [])
     assert geocode.suggest_places("1004 W Clark St") == []
-    assert "openmeteo" not in sent
+    assert sent == [("direct", "1004 W Clark St")]                    # no town search
 
 
 def test_town_query_still_uses_town_fallback(monkeypatch):
@@ -132,3 +139,67 @@ def test_street_in_two_towns_offers_both(monkeypatch):
     assert sorted(sent) == ["1004 West Clark Street, Champaign, Illinois",
                             "1004 West Clark Street, Urbana, Illinois"]
     assert [o["label"].split(", ")[1] for o in out[:2]] == ["Urbana", "Champaign"]
+
+
+# ------------------------------------------------- Census with the typed text (no Photon)
+DIAMOND = {"result": {"addressMatches": [{
+    "matchedAddress": "7 DIAMOND POINT LN, NEW BUFFALO, MI, 49117",
+    "coordinates": {"x": -86.75, "y": 41.79}}]}}
+
+
+def _census_by_line(monkeypatch, answers, state="MI"):
+    asked = []
+
+    def get(url, params=None, **k):
+        if url == geocode.CENSUS_STATE_URL:
+            asked.append(("state", params["y"], params["x"]))
+            return _Resp({"result": {"geographies": {"States": [{"STUSAB": state}]}}})
+        asked.append(params["address"])
+        return _Resp(answers.get(params["address"], {"result": {"addressMatches": []}}))
+    monkeypatch.setattr(geocode.requests, "get", get)
+    geocode._STATE_CACHE.clear()
+    return asked
+
+
+def test_direct_census_with_town_typed(monkeypatch):
+    asked = _census_by_line(monkeypatch, {"7 diamond point lane new buffalo mi": DIAMOND})
+    out = geocode._census_direct("7 diamond point lane new buffalo mi", (41.8, -86.7))
+    assert asked == ["7 diamond point lane new buffalo mi"]          # no state lookup
+    assert out == [{"label": "7 Diamond Point Ln, New Buffalo, MI, United States",
+                    "lat": 41.79, "lng": -86.75}]
+
+
+def test_direct_census_adds_the_maps_state_when_no_town_typed(monkeypatch):
+    asked = _census_by_line(monkeypatch, {"7 Diamond Point Lane, MI": DIAMOND})
+    out = geocode._census_direct("7 Diamond Point Lane", (41.8, -86.7))
+    geocode._census_direct("7 Diamond Point Lane", (41.8, -86.7))     # state now cached
+    assert asked == ["7 Diamond Point Lane", ("state", 41.8, -86.7),
+                     "7 Diamond Point Lane, MI",
+                     "7 Diamond Point Lane", "7 Diamond Point Lane, MI"]
+    assert out[0]["label"].startswith("7 Diamond Point Ln, New Buffalo")
+
+
+def test_suggest_works_when_photon_is_down(monkeypatch):
+    monkeypatch.setattr(geocode, "_suggest_photon", lambda q, c, bias=None: [])
+    _census_by_line(monkeypatch, {"7 diamond point lane new buffalo mi": DIAMOND})
+    geocode._SUGGEST_CACHE.clear()
+    out = geocode.suggest_places("7 diamond point lane new buffalo mi")
+    assert [o["label"] for o in out] == ["7 Diamond Point Ln, New Buffalo, MI, United States"]
+
+
+def test_closest_street_name_wins():
+    assert geocode._street_coverage("7 diamond point lane", "Diamond Point Lane") == 2
+    assert geocode._street_coverage("7 diamond point lane", "Diamond Lane") == 1
+    assert geocode._nice_case("1004 W CLARK ST") == "1004 W Clark St"
+    assert geocode._nice_case("12 2ND AVE NE") == "12 2nd Ave NE"
+
+
+def test_near_miss_street_is_not_looked_up(monkeypatch):
+    point = {"label": "Diamond Point Lane, New Buffalo, Michigan, United States",
+             "lat": 41.79, "lng": -86.75, "_street": "Diamond Point Lane",
+             "_city": "New Buffalo", "_state": "Michigan", "_cc": "US"}
+    lane = dict(point, _street="Diamond Lane", _city="New Buffalo Township",
+                label="Diamond Lane, New Buffalo Township, Michigan, United States")
+    sent = _setup(monkeypatch, [point, lane], census=DIAMOND)
+    geocode.suggest_places("7 diamond point lane new buffalo mi")
+    assert sent == ["7 Diamond Point Lane, New Buffalo, Michigan"]

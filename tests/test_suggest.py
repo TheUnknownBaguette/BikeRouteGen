@@ -77,14 +77,16 @@ if __name__ == "__main__":
 
 # --------------------------------------------------------------- typed addresses
 def _with_geocoders(photon, nominatim, openmeteo):
-    saved = (geocode._suggest_photon, geocode._geocode_nominatim, geocode._geocode_openmeteo)
-    geocode._suggest_photon, geocode._geocode_nominatim, geocode._geocode_openmeteo = (
-        photon, nominatim, openmeteo)
+    saved = (geocode._suggest_photon, geocode._geocode_nominatim,
+             geocode._geocode_openmeteo, geocode._census_direct)
+    (geocode._suggest_photon, geocode._geocode_nominatim, geocode._geocode_openmeteo,
+     geocode._census_direct) = (photon, nominatim, openmeteo, lambda q, bias=None: [])
     return saved
 
 
 def _restore(saved):
-    geocode._suggest_photon, geocode._geocode_nominatim, geocode._geocode_openmeteo = saved
+    (geocode._suggest_photon, geocode._geocode_nominatim, geocode._geocode_openmeteo,
+     geocode._census_direct) = saved
 
 
 def _nothing(*a, **k):
