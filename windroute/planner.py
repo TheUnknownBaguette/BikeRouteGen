@@ -71,9 +71,11 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 corrections_file=None, api_key=None, n_alternatives=2,
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
-                club_start=None) -> PlanResult:
+                club_start=None, service_roads=True) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
+    `service_roads` checks the routes' unnamed stretches against OSM for parking
+    aisles, driveways and service roads (one small Overpass read) and penalizes them.
     `fast_roads` looks up OSM speed limits / lane counts to penalize fast roads
     (one Overpass read, skipped quietly if it fails). `shapes` may be a comma string ("loop,rectangle") or a sequence. `start` is
     "now" or a parseable date string. `speed` is your still-air pace in `unit`s
@@ -212,6 +214,11 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                          f"fit this distance (loops counted both ways round)")
         for c in cands:
             c.club_frac = club.club_frac(c.coords, club_start)
+    # Service roads / parking lots: one small OSM read along the routes' unnamed
+    # stretches, running while the surface + traffic steps below go on.
+    service_job = (_background.submit(surface.service_roads_for, cands)
+                   if service_roads and cands else None)
+    service_t0 = time.perf_counter()
     sw.lap("routes")
 
     mode = surface_source.lower()
@@ -244,6 +251,15 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         if note:
             notes.append(note)
         sw.lap("traffic")                   # the wait left on the background lookup
+
+    service_src = None
+    if service_job is not None:
+        note, service_src = _apply_service_roads(
+            cands, service_job, ride_type,
+            wait_s=max(0.5, SERVICE_WAIT_S - (time.perf_counter() - service_t0)))
+        if note:
+            notes.append(note)
+        sw.lap("service")
 
     # Graceful degradation: when surface data is thin, say so rather than returning
     # a confidently-wrong gravel estimate.
@@ -285,7 +301,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             cands, ranked, api_key=api_key, ride_type=ride_type, wind=wind,
             target_km=target_km, tolerance_km=tolerance_km, weights=weights,
             busy_baseline=busy_baseline, osm_src=osm_src, corr_cache=corr_cache,
-            speed_mph=speed_mph, fast_src=fast_src,
+            speed_mph=speed_mph, fast_src=fast_src, service_src=service_src,
+            ride_type_for_service=ride_type,
             club_frac=(lambda co: club.club_frac(co, club_start)) if club else None)
         if note:
             notes.append(note)
@@ -530,6 +547,53 @@ def _apply_fast_roads(cands, job=None):
     return "", src
 
 
+SERVICE_WAIT_S = 7.0         # from when routes are ready (overlaps the traffic wait);
+                             # a slower read keeps going and is cached for the next plan
+SERVICE_FREE_ENDS_KM = 0.3   # leaving / reaching the start's parking lot is free
+
+
+def _apply_service_roads(cands, job, ride_type, wait_s=SERVICE_WAIT_S):
+    """Set each candidate's service_frac from the background ServiceRoads read.
+    Returns (note, src); on a slow or failed read the routes keep 0 and say so."""
+    try:
+        src = job.result(timeout=wait_s)
+    except concurrent.futures.TimeoutError:
+        job.add_done_callback(lambda f: f.exception())   # finishes into the cache
+        return ("roads: the parking-lot / service-road check was still loading, so "
+                "this plan doesn't avoid them (the next plan here will)"), None
+    except Exception:
+        return ("roads: couldn't check for parking lots / service roads right now "
+                "(OpenStreetMap lookup failed)"), None
+    for c in cands:
+        _set_service(c, src, ride_type)
+    return "", src
+
+
+def _set_service(c, src, ride_type):
+    """service_frac = share of `c` on OSM service ways (and tracks, on road rides)
+    along its unnamed stretches, leaving the first/last SERVICE_FREE_ENDS_KM free."""
+    names = c.road_names or []
+    if len(names) != len(c.coords) or len(c.coords) < 2:
+        return
+    count = ("service",) if ride_type == "gravel" else ("service", "track")
+    seg = [engine._haversine_km(a, b) for a, b in zip(c.coords, c.coords[1:])]
+    total = sum(seg)
+    if total <= 0:
+        return
+    run = svc = 0.0
+    for i, d in enumerate(seg):
+        start, run = run, run + d
+        if start < SERVICE_FREE_ENDS_KM or run > total - SERVICE_FREE_ENDS_KM:
+            continue
+        n = names[i]
+        if str(n).strip() or getattr(n, "waytype", None) in engine.PATH_WAYTYPES:
+            continue
+        a, b = c.coords[i], c.coords[i + 1]
+        if src.kind(((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)) in count:
+            svc += d
+    c.service_frac = svc / total
+
+
 _TIER_FIELD = {"national": "national_route_frac", "state": "state_route_frac",
                "town-state": "town_state_route_frac"}
 
@@ -593,7 +657,7 @@ def _set_traffic(c, src):
 def _refine_candidates(cands, ranked, *, api_key, ride_type, wind, target_km,
                        tolerance_km, weights, busy_baseline, osm_src, corr_cache,
                        speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, fast_src=None,
-                       club_frac=None):
+                       club_frac=None, service_src=None, ride_type_for_service="road"):
     """Local-search refine the top few candidates in place (work-plan Task 6).
 
     Builds a full-objective `score_fn` — the SAME OSM overlays + corrections + scoring
@@ -617,6 +681,8 @@ def _refine_candidates(cands, ranked, *, api_key, ride_type, wind, target_km,
                 c.good_gravel_frac, c.unrideable_frac = qual
         if fast_src is not None:
             _set_traffic(c, fast_src)
+        if service_src is not None:           # a nudge onto a stretch the read didn't
+            _set_service(c, service_src, ride_type_for_service)   # cover counts as 0
         if corr_cache is not None:
             corr_cache.apply(c)
         if club_frac is not None:

@@ -226,6 +226,14 @@ W_POOR = 1.0
 FAST_FREE_FRAC = 0.02
 W_FAST = 1.0
 
+# Service-road penalty (owner, 2026-12-17: "avoid weird roads"): parking aisles,
+# driveways, drive-throughs, unnamed service roads and (road rides) farm tracks, from
+# OSM. Heavier than the traffic terms because these are never what a rider wants to
+# ride; the free band (plus the free first/last 300 m, in the planner) leaves room
+# for getting out of a start's parking lot. Real C-U plans ran 0-10% on them.
+SERVICE_FREE_FRAC = 0.01
+W_SERVICE = 2.0
+
 # Numbered-route penalties (owner, 2026-10-12): a route number marks a main road
 # whatever its speed limit. A stretch on one is charged here and NOT also as busy /
 # poor / fast, so each mile counts once, at its tier's rate:
@@ -345,6 +353,8 @@ class RouteWeights:
     state_free_frac: float = STATE_FREE_FRAC
     w_town_state: float = W_TOWN_STATE
     town_state_free_frac: float = TOWN_STATE_FREE_FRAC
+    w_service: float = W_SERVICE
+    service_free_frac: float = SERVICE_FREE_FRAC
     w_path: float = W_PATH
     path_run_free_frac: float = PATH_RUN_FREE_FRAC
     w_bikelane: float = W_BIKELANE     # painted lane on a busy road
@@ -559,6 +569,7 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
         # Penalize only the LONGEST contiguous path run beyond the connector band,
         # so trails used to link roads ride free but a long path stretch doesn't.
         path_penalty = -max(0.0, c.path_run_frac - w.path_run_free_frac)
+        service_penalty = -max(0.0, c.service_frac - w.service_free_frac)
         lane_bonus = c.busy_lane_frac                 # 0 unless the OSM read came back
         c.turns = sum(1 for q in make_cues(c.coords, c.road_names)
                       if q["type"] in ("Left", "Right"))
@@ -574,6 +585,7 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
                          + (w.w_poor * poor_penalty) + (w.w_fast * fast_penalty)
                          + route_penalty
                          + (w.w_path * path_penalty) + (w.w_bikelane * lane_bonus)
+                         + (w.w_service * service_penalty)
                          + (w.w_sharrow * c.sharrow_frac) + (w.w_turn * turn_penalty)
                          + (w.w_tidy * tidy_penalty))
         if w.w_club:                              # club mode only
@@ -697,6 +709,8 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
         reasons.append(f"{c.busy_frac * 100:.0f}% on busy highways")
     if lead != "quiet" and c.poor_road_frac > POOR_FREE_FRAC:
         reasons.append(f"{c.poor_road_frac * 100:.0f}% on busy arterials")
+    if c.service_frac > SERVICE_FREE_FRAC:
+        reasons.append(f"{c.service_frac * 100:.0f}% on parking lots / service roads")
     if lead != "quiet" and c.fast_road_frac > FAST_FREE_FRAC:
         reasons.append(f"{c.fast_road_frac * 100:.0f}% on fast roads (45+ mph or 4+ lanes)")
     if lead != "lanes" and c.bikelane_frac >= 0.05:

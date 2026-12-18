@@ -261,6 +261,17 @@ def classify_tags(tags: dict) -> str | None:
 # --------------------------------------------------------------------------- #
 # Geometry helpers (no extra deps — local equirectangular approximation)
 # --------------------------------------------------------------------------- #
+def _cells_along(a, b, cell_deg):
+    """Every grid cell (lat // cell_deg, lng // cell_deg) a segment a->b passes.
+    Indexes must file a segment under all of them: straight rural roads often have
+    nodes far apart (a quarter of the busy-road length around Champaign is on
+    segments over 330 m), and lookups only search the cells around a point."""
+    steps = max(1, int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) / (cell_deg / 2)))
+    return {(int((a[0] + (b[0] - a[0]) * k / steps) // cell_deg),
+             int((a[1] + (b[1] - a[1]) * k / steps) // cell_deg))
+            for k in range(steps + 1)}
+
+
 def _pt_seg_dist_m(p, a, b) -> float:
     """Distance in metres from point p to segment a-b, all (lat, lng)."""
     lat0 = math.radians(p[0])
@@ -591,6 +602,13 @@ MANY_LANES = 4
 ROAD_HIGHWAYS = ("trunk", "trunk_link", "primary", "primary_link", "secondary",
                  "secondary_link", "tertiary", "tertiary_link", "unclassified",
                  "residential", "road")
+# Minor road classes: a speed limit alone doesn't make these busy. Rural Illinois
+# county roads are posted 55 mph by default and OSM classes them residential /
+# unclassified (CR 900 E, Duncan Rd north of Champaign, Rising Rd), and those are the
+# quiet roads a rider wants (found 2026-12-17: they were up to ~18% of a route's
+# "fast" charge around Champaign). Four or more lanes still count on any class.
+MINOR_HIGHWAYS = ("unclassified", "residential", "road")
+SPEED_HIGHWAYS = tuple(h for h in ROAD_HIGHWAYS if h not in MINOR_HIGHWAYS)
 
 
 # Numbered routes (owner, 2026-10-12): a state or US route number says "main road"
@@ -673,7 +691,8 @@ def is_fast_road(tags: dict) -> bool:
         lanes = int(str(tags.get("lanes", "0")).split(";")[0])
     except ValueError:
         lanes = 0
-    return (mph is not None and mph >= FAST_MPH) or lanes >= MANY_LANES
+    by_speed = (tags.get("highway") or "") not in MINOR_HIGHWAYS
+    return (by_speed and mph is not None and mph >= FAST_MPH) or lanes >= MANY_LANES
 
 
 def _road_keys(tags: dict) -> set:
@@ -740,12 +759,13 @@ class FastRoads:
         self.bbox = (s, w, n, e)
         bb = f"({s},{w},{n},{e})"
         hw = "|".join(ROAD_HIGHWAYS)
+        speed_hw = "|".join(SPEED_HIGHWAYS)
         main = "|".join(MAIN_HIGHWAYS)
         marks = "|".join(PAINTED_LANE_VALUES + SHARROW_VALUES)
         # server-side prefilter (numbers >= 40, 4+ lanes, numbered main roads); the
         # exact tests are is_fast_road / route_tier
         query = (f"[out:json][timeout:{timeout}][maxsize:{FAST_MAXSIZE}];("
-                 f'way["highway"~"^({hw})$"]["maxspeed"~"^([4-9][0-9]|1[0-9][0-9])"]{bb};'
+                 f'way["highway"~"^({speed_hw})$"]["maxspeed"~"^([4-9][0-9]|1[0-9][0-9])"]{bb};'
                  f'way["highway"~"^({hw})$"]["lanes"~"^([4-9]|1[0-9])"]{bb};'
                  f'way["highway"~"^({main})$"]["ref"]{bb};'
                  f'way["highway"~"^({hw})$"][~"^cycleway(:both|:left|:right)?$"~"^({marks})$"]{bb};);'
@@ -763,7 +783,7 @@ class FastRoads:
                 continue                      # can't confirm we're on it; don't guess
             geom = [(g["lat"], g["lon"]) for g in el.get("geometry") or []]
             for a, b in zip(geom, geom[1:]):
-                for cell in {self._cell(*a), self._cell(*b)}:
+                for cell in _cells_along(a, b, self.cell_deg):
                     self._grid.setdefault(cell, []).append((a, b, keys, info))
             self.way_count += 1
         return self
@@ -803,6 +823,181 @@ class FastRoads:
             if self._on_fast(mid, names[i]):
                 fast += d
         return fast / total if total > 0 else 0.0
+
+
+# --------------------------------------------------------------------------- #
+# Service roads ("weird roads", owner 2026-12-17): parking aisles, driveways,
+# drive-throughs, alleys and unnamed service / farm-track ways. Routers treat them as
+# ordinary streets, so a plan through C-U kept cutting through lots and up
+# unpaved service roads (up to ~10% of a route, runs of 1-2 km). They're almost always
+# UNNAMED in the routing data, so only the route's unnamed stretches are checked,
+# against service ways fetched for the ~1 km tiles they pass through, after the
+# routes are built (an area-wide read would be ~17,000 ways around Champaign alone).
+# --------------------------------------------------------------------------- #
+SERVICE_HIGHWAYS = ("service", "track")
+SERVICE_MATCH_M = 12.0
+SERVICE_QUERY_S = 10
+SERVICE_STEP_M = 40.0         # a stretch is kept as points about this far apart
+SERVICE_MIN_RUN_M = 60.0      # shorter unnamed bits (a crossing, a kink) aren't checked
+
+
+def unnamed_runs(cands, path_waytypes=frozenset({4, 6, 7})):
+    """Every candidate's unnamed, non-path stretches as point lists (deduplicated,
+    thinned to ~SERVICE_STEP_M). The routing data names real streets and roads, so
+    what's left unnamed is service ways, tracks, some rural roads and connectors."""
+    runs, seen = [], set()
+    for c in cands:
+        names = c.road_names or []
+        if len(names) != len(c.coords):
+            continue
+        cur = []
+        for i in range(len(c.coords) - 1):
+            n = names[i]
+            if not str(n).strip() and getattr(n, "waytype", None) not in path_waytypes:
+                if not cur:
+                    cur.append(c.coords[i])
+                cur.append(c.coords[i + 1])
+            else:
+                _add_run(cur, runs, seen)
+                cur = []
+        _add_run(cur, runs, seen)
+    return runs
+
+
+def _add_run(pts, runs, seen):
+    if len(pts) < 2:
+        return
+    if sum(_haversine_km(a, b) for a, b in zip(pts, pts[1:])) * 1000 < SERVICE_MIN_RUN_M:
+        return
+    out, acc = [pts[0]], 0.0
+    for a, b in zip(pts, pts[1:]):
+        acc += _haversine_km(a, b) * 1000
+        if acc >= SERVICE_STEP_M:
+            out.append(b)
+            acc = 0.0
+    if out[-1] != pts[-1]:
+        out.append(pts[-1])
+    key = tuple((round(la, 4), round(lo, 4)) for la, lo in out)
+    if key not in seen:                       # the same stretch in several routes
+        seen.add(key)
+        runs.append(out)
+
+
+class ServiceRoads:
+    """Service / track ways near some route stretches. `kind(p)` is the highway
+    value ('service' / 'track') of a way within SERVICE_MATCH_M of point p, else
+    None. Built from the shared tile cache (`service_roads_for`)."""
+
+    def __init__(self, cell_deg=0.002):
+        self.cell_deg = cell_deg
+        self._grid: dict = {}
+        self.way_count = 0
+
+    def _cell(self, lat, lng):
+        return (int(lat // self.cell_deg), int(lng // self.cell_deg))
+
+    def add_ways(self, ways):
+        """ways: [(highway, ((lat, lng), ...)), ...]."""
+        for hwv, geom in ways:
+            for a, b in zip(geom, geom[1:]):
+                for cell in _cells_along(a, b, self.cell_deg):
+                    self._grid.setdefault(cell, []).append((a, b, hwv))
+            self.way_count += 1
+        return self
+
+    def kind(self, p):
+        ci, cj = self._cell(*p)
+        best = None
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                for a, b, hwv in self._grid.get((ci + di, cj + dj), ()):
+                    if _pt_seg_dist_m(p, a, b) <= SERVICE_MATCH_M:
+                        if hwv == "service":
+                            return "service"
+                        best = hwv
+        return best
+
+
+# Service ways are fetched by ~1 km tile and kept for a week (they rarely change), so
+# a replan or another plan nearby needs no lookup. Overpass answers plain boxes much
+# faster than "near this line" searches (8 s vs 17 s on a slow day for the same set).
+SERVICE_TILE_DEG = 0.01
+SERVICE_TILE_TTL_S = 7 * 24 * 3600
+SERVICE_TILE_MAX = 6000
+SERVICE_TILES_PER_QUERY = 120
+_service_tiles: dict = {}           # tile -> (stored_at, frozenset of way ids)
+_service_ways: dict = {}            # way id -> (highway, geometry)
+_service_lock = threading.Lock()
+
+
+def _tiles_for_runs(runs):
+    """Tiles a match radius around every run touches."""
+    pad = SERVICE_MATCH_M / 111_000.0
+    tiles = set()
+    for run in runs:
+        for a, b in zip(run, run[1:]):
+            for dla in (-pad, pad):
+                for dlo in (-pad, pad):
+                    tiles |= _cells_along((a[0] + dla, a[1] + dlo), (b[0] + dla, b[1] + dlo),
+                                          SERVICE_TILE_DEG)
+    return tiles
+
+
+def _fetch_service_tiles(tiles, deadline_s):
+    """One Overpass read for these tiles; stores each tile's ways in the cache."""
+    hw = "|".join(SERVICE_HIGHWAYS)
+    d = SERVICE_TILE_DEG
+    boxes = "".join(f'way["highway"~"^({hw})$"]({i * d},{j * d},{(i + 1) * d},{(j + 1) * d});'
+                    for i, j in tiles)
+    query = (f"[out:json][timeout:{SERVICE_QUERY_S}][maxsize:{FAST_MAXSIZE}];("
+             + boxes + ");out tags geom;")
+    found = {t: set() for t in tiles}
+    ways = {}
+    for el in overpass_json(query, SERVICE_QUERY_S, deadline_s=deadline_s,
+                            hedge_s=FAST_HEDGE_S):
+        hwv = el.get("tags", {}).get("highway") or ""
+        geom = tuple((g["lat"], g["lon"]) for g in el.get("geometry") or [])
+        if hwv not in SERVICE_HIGHWAYS or len(geom) < 2:
+            continue
+        ways[el["id"]] = (hwv, geom)
+        for a, b in zip(geom, geom[1:]):
+            for t in _cells_along(a, b, d):
+                if t in found:
+                    found[t].add(el["id"])
+    now = time.monotonic()
+    with _service_lock:
+        _service_ways.update(ways)
+        for t, ids in found.items():
+            _service_tiles[t] = (now, frozenset(ids))
+        if len(_service_tiles) > SERVICE_TILE_MAX:       # forget the oldest half
+            keep = sorted(_service_tiles.items(), key=lambda kv: kv[1][0])
+            for t, _ in keep[:len(keep) // 2]:
+                del _service_tiles[t]
+            live = set().union(*(ids for _, ids in _service_tiles.values()))
+            for wid in [w for w in _service_ways if w not in live]:
+                del _service_ways[wid]
+
+
+def clear_service_cache():
+    with _service_lock:
+        _service_tiles.clear()
+        _service_ways.clear()
+
+
+def service_roads_for(cands, deadline_s=20) -> ServiceRoads:
+    """A ServiceRoads index covering these candidates' unnamed stretches, from the
+    tile cache, fetching only the tiles it lacks (a few reads at most)."""
+    tiles = _tiles_for_runs(unnamed_runs(cands))
+    now = time.monotonic()
+    with _service_lock:
+        missing = sorted(t for t in tiles if t not in _service_tiles
+                         or now - _service_tiles[t][0] > SERVICE_TILE_TTL_S)
+    for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
+        _fetch_service_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
+    with _service_lock:
+        ids = set().union(*(_service_tiles[t][1] for t in tiles if t in _service_tiles))
+        ways = [_service_ways[w] for w in ids if w in _service_ways]
+    return ServiceRoads().add_ways(ways)
 
 
 # Speed limits barely change, so one area's index is reused for a day by every plan

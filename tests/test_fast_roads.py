@@ -24,6 +24,11 @@ def test_what_counts_as_fast():
     assert surface.is_fast_road({"highway": "secondary", "lanes": "4"})
     assert not surface.is_fast_road({"highway": "tertiary", "maxspeed": "40 mph"})   # Lincoln Ave
     assert not surface.is_fast_road({"highway": "cycleway", "maxspeed": "55 mph"})
+    # rural county roads: 55 mph by statute, minor class, quiet -> not fast
+    assert not surface.is_fast_road({"highway": "residential", "maxspeed": "55 mph",
+                                     "ref": "CR 900E"})
+    assert not surface.is_fast_road({"highway": "unclassified", "maxspeed": "55 mph"})
+    assert surface.is_fast_road({"highway": "residential", "lanes": "4"})     # still: lanes
 
 
 # Gougar Rd running north, mapped as a 55 mph road; a side path 10 m east of it.

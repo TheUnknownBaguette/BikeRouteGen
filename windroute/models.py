@@ -99,6 +99,8 @@ class Candidate:
     town_state_route_frac: float = 0.0  # on state routes posted <= 35 mph (in town)
                                 # numbered-route stretches are charged ONLY here, not also
                                 # in busy / poor / fast (planner._set_traffic)
+    service_frac: float = 0.0   # on parking aisles / driveways / service roads (and farm
+                                # tracks on road rides), from OSM; 0 if not checked
     path_frac: float = 0.0      # fraction on separated bike/foot paths (multiuse trails)
     path_run_frac: float = 0.0  # LONGEST contiguous path run as a fraction of the route
                                 # (the connector-vs-destination signal: a short run is a
