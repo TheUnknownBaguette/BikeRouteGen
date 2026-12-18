@@ -40,7 +40,8 @@
       <div class="ac field-ic">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
         <input type="text" id="location" name="location" value="{{ d.location }}"
-               placeholder="Town, address, or lat,lng" autocomplete="off" spellcheck="false">
+               placeholder="Town, address, or lat,lng" autocomplete="off" spellcheck="false"
+               data-esri-key="{{ esri_key }}">
         <button type="button" class="locate" id="locate" title="Use my location" aria-label="Use my location">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
         </button>

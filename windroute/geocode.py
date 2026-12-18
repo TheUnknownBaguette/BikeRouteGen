@@ -1,8 +1,9 @@
-"""Geocoding + type-ahead place suggestions (Open-Meteo / Nominatim / Photon)."""
+"""Geocoding + type-ahead place suggestions (Esri / Photon / Census / Open-Meteo / Nominatim)."""
 from __future__ import annotations
 
 import concurrent.futures
 import logging
+import os
 import re
 import threading
 import time
@@ -19,6 +20,13 @@ PHOTON_URL = "https://photon.komoot.io/api"   # OSM geocoder built for type-ahea
 CENSUS_URL = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress"
 PHOTON_TIMEOUT_S = 3      # answers in ~1 s; past this, fail fast and fall back
 CENSUS_TIMEOUT_S = 4
+# Esri's World Geocoding Service: the best free house-number coverage we found (it
+# finds suburban and lake-lane addresses that OSM and the Census miss) and ~0.2 s
+# per lookup. ESRI_API_KEY (an ArcGIS Location Platform key) is sent when set;
+# without one the service still answers today, and every other source stays as a
+# fallback if it stops.
+ESRI_URL = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer"
+ESRI_TIMEOUT_S = 3
 CENSUS_STATE_URL = "https://geocoding.geo.census.gov/geocoder/geographies/coordinates"
 
 _log = logging.getLogger(__name__)
@@ -155,6 +163,10 @@ def geocode(place: str, near=None):
     if coords:
         lat, lng = coords
         return lat, lng, f"{lat:.5f}, {lng:.5f}"
+
+    hit = _esri_best(place, near)
+    if hit:
+        return hit["lat"], hit["lng"], hit["label"]
 
     # Anything with a digit (house number, route number, ZIP) is address-like.
     if any(ch.isdigit() for ch in place):
@@ -311,6 +323,11 @@ def suggest_places(query: str, count: int = 6, near=None, street=None):
         return hit[1]
     items = _suggest_photon(q, count, bias)
     if house_number(q) and not any(exact_address(q, it["label"]) for it in items):
+        found = [it for it in _esri_find(q, bias, 3) if exact_address(q, it["label"])]
+        if found:
+            seen = {it["label"].lower() for it in found}
+            items = found + [it for it in items if it["label"].lower() not in seen]
+    if house_number(q) and not any(exact_address(q, it["label"]) for it in items):
         # OSM is missing this house number: ask the Census geocoder for it on the
         # street Photon found, and put the exact address first.
         found = (_census_from_photon(q, ([hint] if hint else []) + items, bias)
@@ -369,6 +386,67 @@ def _suggest_photon(query: str, count: int, bias=None):
                         "_state": props.get("state"),
                         "_cc": (props.get("countrycode") or "").upper()})
     return out
+
+
+# Esri match types that pin a real place (not a ZIP centroid or a bare street).
+_ESRI_EXACT = {"PointAddress", "Subaddress", "StreetAddress", "StreetAddressExt"}
+_ESRI_PLACE = {"POI", "Locality", "PostalLoc", "StreetName", "StreetInt", "StreetMidBlock"}
+
+
+def _esri_find(text: str, bias=None, count: int = 3):
+    """Esri World Geocoding `findAddressCandidates` for free text, biased toward
+    `bias` = (lat, lng). Returns ``{"label", "lat", "lng", "_score", "_type"}``
+    items, best first; [] on any failure (never raises)."""
+    params = {"SingleLine": text[:200], "f": "json", "maxLocations": count,
+              "outFields": "Addr_type", "langCode": "en"}
+    if bias:
+        params["location"] = f"{bias[1]},{bias[0]}"
+    key = os.environ.get("ESRI_API_KEY")
+    if key:
+        params["token"] = key
+    try:
+        r = requests.get(f"{ESRI_URL}/findAddressCandidates", params=params,
+                         headers={"User-Agent": USER_AGENT}, timeout=ESRI_TIMEOUT_S)
+        r.raise_for_status()
+        data = r.json()
+        cands = data.get("candidates") or []
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        _log.info("Esri geocode failed: %s", exc)
+        return []
+    out = []
+    for c in cands:
+        try:
+            lat, lng = float(c["location"]["y"]), float(c["location"]["x"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        label = (c.get("address") or "").strip()
+        if label:
+            out.append({"label": label, "lat": lat, "lng": lng,
+                        "_score": float(c.get("score") or 0),
+                        "_type": (c.get("attributes") or {}).get("Addr_type", "")})
+    return out
+
+
+def _esri_best(place: str, near=None):
+    """Esri's answer for a typed place when it's confidently the one meant: for an
+    address with a house number, that number on the typed street; for anything
+    else, a strong place/town match. None otherwise (the older chain then runs)."""
+    bias = None
+    if near is not None:
+        try:
+            bias = (round(float(near[0]), 2), round(float(near[1]), 2))
+        except (TypeError, ValueError, IndexError):
+            bias = None
+    for it in _esri_find(place, bias, 3)[:1]:
+        if it["_score"] < 90:
+            return None
+        if house_number(place):
+            ok = it["_type"] in _ESRI_EXACT and exact_address(place, it["label"])
+        else:
+            ok = it["_type"] in _ESRI_EXACT | _ESRI_PLACE
+        if ok:
+            return {"label": it["label"], "lat": it["lat"], "lng": it["lng"]}
+    return None
 
 
 CENSUS_TOWNS = 2          # same-named streets in this many nearby towns get looked up
