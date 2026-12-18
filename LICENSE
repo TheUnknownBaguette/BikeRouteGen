@@ -23,6 +23,15 @@ SOFTWARE.
 ---
 
 Note: this license covers windroute's own source code. It does not relicense the
-third-party data and services the tool uses (OpenStreetMap/ODbL, Open-Meteo/CC BY
-4.0, etc.) — keep those attributions as described in the README "Credits & data
-sources" section.
+third-party data and services the tool uses, which keep their own terms:
+
+- OpenStreetMap data (ODbL), via OpenRouteService, Nominatim, Photon and Overpass
+- Open-Meteo weather and geocoding (CC BY 4.0)
+- Impact Observatory / Microsoft / Esri 10 m land cover (CC BY 4.0)
+- Esri World Geocoding Service (Esri's terms of use; "powered by Esri")
+- US National Weather Service and US Census Geocoder (US government, public domain)
+- Map tiles from OpenStreetMap, CyclOSM and OpenTopoMap (CC BY-SA)
+- Ride with GPS API (Ride with GPS's API terms)
+
+Keep those attributions as described in the README "Credits & data sources"
+section and on the web app's /about page.
