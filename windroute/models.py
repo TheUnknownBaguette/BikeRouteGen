@@ -134,6 +134,7 @@ class Candidate:
                                 # headwinds / sped up by tailwinds (0 = not computed)
     self_intersections: int = 0 # times the route crosses itself (tangle / messiness signal)
     total_score: float = 0.0
+    workout_fit: object = None  # workout.WorkoutFit when planned with a workout
 
     @property
     def traffic_frac(self) -> float:

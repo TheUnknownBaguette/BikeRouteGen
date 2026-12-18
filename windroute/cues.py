@@ -158,7 +158,7 @@ def tcx_bytes(coords, eles, cues, name="windroute", start=None, speed_kmh=25.0):
                    f"<DistanceMeters>{cum[k] * 1000:.1f}</DistanceMeters></Trackpoint>")
     cps = []
     for c in cues:
-        short = escape((c["road"] or c["type"])[:10])        # TCX caps Name at 10 chars
+        short = escape((c.get("name") or c["road"] or c["type"])[:10])  # TCX caps Name at 10
         cps.append(f"<CoursePoint><Name>{short}</Name><Time>{when(c['km'])}</Time>"
                    f"<Position><LatitudeDegrees>{c['lat']:.6f}</LatitudeDegrees>"
                    f"<LongitudeDegrees>{c['lng']:.6f}</LongitudeDegrees></Position>"

@@ -332,3 +332,22 @@ def _nearest_time_index(times, when: dt.datetime) -> int:
         if best_diff is None or diff < best_diff:
             best_diff, best_i = diff, i
     return best_i
+
+
+def hourly_forecast(lat: float, lng: float, start: dt.datetime, hours: int = 6) -> list:
+    """Hourly wind at one point from the hour of `start` (naive local time) for
+    `hours` hours: [{time, speed_mph, gust_mph, from_deg}], from the shared
+    Open-Meteo cache. [] when the forecast can't be fetched or doesn't reach."""
+    try:
+        h = _open_meteo_hourlies([(lat, lng)])[0]
+    except (requests.RequestException, ValueError, KeyError, IndexError):
+        return []
+    i = _nearest_time_index(h["time"], start)
+    gusts = h.get("wind_gusts_10m") or []
+    out = []
+    for k in range(i, min(i + max(1, hours) + 1, len(h["time"]))):
+        out.append({"time": h["time"][k],
+                    "speed_mph": round(float(h["wind_speed_10m"][k]), 1),
+                    "gust_mph": round(float(gusts[k] or 0.0), 1) if k < len(gusts) else 0.0,
+                    "from_deg": round(float(h["wind_direction_10m"][k]))})
+    return out

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from dateutil import parser as dateparser
 
 from . import engine, exposure, surface, zones, regions, learn
+from . import workout as workout_mod
 from .corrections import CorrectionCache
 
 SURFACE_DISAGREE = 0.10   # |ORS unpaved - OSM unpaved| above this -> flag a route
@@ -42,6 +43,8 @@ class PlanResult:
     data_confidence: str = "ok"  # "ok" | "low" | "ors-baseline" (Task 5 degradation)
     ors_calls: int = 0           # ORS directions calls this plan made (best-effort; Task C2)
     timings: dict = field(default_factory=dict)  # stage -> seconds, in pipeline order + "total"
+    workout: "workout_mod.Workout | None" = None  # the parsed workout (None = none given)
+    speed_mph: float = engine.DEFAULT_RIDE_SPEED_MPH  # the still-air pace planned at
 
     def timing_line(self) -> str:
         """'geocode 0.31s, wind 1.20s, ... total 6.42s' for logs."""
@@ -71,7 +74,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 corrections_file=None, api_key=None, n_alternatives=2,
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
-                club_start=None, service_roads=True, wind_exposure=True) -> PlanResult:
+                club_start=None, service_roads=True, wind_exposure=True,
+                workout=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -92,7 +96,13 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     the ride starts at that club start (`location` is ignored), about half the
     candidates leave town on the club's exits ("club loop"), and every route earns
     the club-roads bonus for its in-town riding on the club's roads.
+
+    `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
+    route: routes that fit every effort rank first, a better fit ranks higher, and
+    each route carries `workout_fit` (placements). No efforts (None or
+    `efforts: []`) leaves the ranking exactly as without it.
     """
+    workout = workout_mod.parse_workout(workout)      # bad input fails before any lookup
     if club is not None:
         st = club.start(club_start) or club.starts[0]
         club_start = st["id"]
@@ -321,8 +331,13 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                                  speed_mph=speed_mph)
         sw.lap("refine")
 
-    options = engine.select_route_options(ranked, wind, ride_type, target_km,
-                                          n_alternatives=n_alternatives)
+    if workout is not None and workout.efforts:
+        ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
+        options = _workout_options(ranked, wind, ride_type, target_km, n_alternatives,
+                                   notes)
+    else:
+        options = engine.select_route_options(ranked, wind, ride_type, target_km,
+                                              n_alternatives=n_alternatives)
     if club is not None and not any(o.candidate.shape == "club route" for o in options):
         best = next((c for c in ranked if c.shape == "club route"), None)
         if best is not None:                  # always offer the best of the club's own
@@ -333,7 +348,30 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                       ranked=ranked, options=options, notes=notes, surface_mode=mode,
                       region=region, data_confidence=data_confidence,
                       ors_calls=engine.ors_call_total() - ors_start,
-                      timings={**sw.result()})
+                      timings={**sw.result()}, workout=workout, speed_mph=speed_mph)
+
+
+def _workout_options(ranked, wind, ride_type, target_km, n_alternatives, notes):
+    """Options for a workout plan: picked among the routes that fit every effort; if
+    too few fit, the best of the rest fill the slots, flagged as not fitting."""
+    fitting = [c for c in ranked if c.workout_fit.fits]
+    if not fitting:
+        why = ranked[0].workout_fit.note if ranked else ""
+        notes.append(f"workout: no route fits every effort ({why}); routes ranked "
+                     f"as usual, with efforts placed by time.")
+        return engine.select_route_options(ranked, wind, ride_type, target_km,
+                                           n_alternatives=n_alternatives)
+    notes.append(f"workout: {len(fitting)} of {len(ranked)} routes fit every effort")
+    options = engine.select_route_options(fitting, wind, ride_type, target_km,
+                                          n_alternatives=n_alternatives)
+    for c in [c for c in ranked if not c.workout_fit.fits]:
+        if len(options) >= 1 + n_alternatives:
+            break
+        options.append(engine.RouteOption(
+            c, "alternative", "Doesn't fit the workout",
+            [f"workout: {c.workout_fit.note}"]
+            + engine.scoring._option_reasons(c, wind, ride_type)))
+    return options
 
 
 # --------------------------------------------------------------------------- #
