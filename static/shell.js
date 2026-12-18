@@ -24,3 +24,23 @@
   if ("ResizeObserver" in window) new ResizeObserver(soon).observe(body.querySelector(".panel-content") || body);
   update();
 })();
+
+// Segmented controls: the sliding thumb measures the checked option, so options of
+// different widths (the club start picker's "Your address") line up under it.
+// Without JS the CSS falls back to equal-width stops.
+(function () {
+  function place(seg) {
+    var r = seg.querySelector(".seg-opt input:checked");
+    if (!r) return;
+    var opt = r.closest(".seg-opt");
+    // the thumb sits at left: 3px (the control's padding); offsetLeft includes it
+    seg.style.setProperty("--thumb-x", (opt.offsetLeft - 3) + "px");
+    seg.style.setProperty("--thumb-w", opt.offsetWidth + "px");
+    seg.classList.add("measured");
+  }
+  document.querySelectorAll(".seg").forEach(function (seg) {
+    place(seg);
+    seg.addEventListener("change", function () { place(seg); });
+    if (window.ResizeObserver) new ResizeObserver(function () { place(seg); }).observe(seg);
+  });
+})();

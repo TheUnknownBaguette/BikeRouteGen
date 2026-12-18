@@ -105,6 +105,12 @@ body.app { overflow: hidden; }
 .panel.edge-top .panel-head { background: var(--mat-thin); -webkit-backdrop-filter: var(--mat-blur);
   backdrop-filter: var(--mat-blur); box-shadow: 0 1px 0 var(--line); }
 .panel-head .actions { margin-left: auto; display: flex; gap: 8px; }
+/* phones: the club page's three header buttons (Club site, Full planner, About) fit */
+@media (max-width: 420px) {
+  .panel-head .actions { gap: 6px; }
+  .panel-head .btn.sm { padding: 6px 9px; }
+  .panel-head .wide { display: none; }
+}
 .panel-action { position: sticky; bottom: 0; z-index: 20; padding: 12px 20px 14px; background: var(--surface);
   transition: background-color .2s, box-shadow .2s; }
 .panel.edge-bottom .panel-action { background: var(--mat-thin); -webkit-backdrop-filter: var(--mat-blur);
@@ -193,9 +199,11 @@ select { appearance: none; padding-right: 34px; background-repeat: no-repeat; ba
 @keyframes pulse { 50% { opacity: .45; } }
 .hint { color: var(--faint); font-size: 12px; margin: 6px 0 0; letter-spacing: .003em; }
 
-/* segmented control (radio-backed). All of ours have two options, so the selected
-   "thumb" is one pseudo-element that slides between them on the spring; flip it
-   twice quickly and it turns around mid-slide instead of jumping. */
+/* segmented control (radio-backed). The selected "thumb" is one pseudo-element
+   that slides between the options on the spring; flip it twice quickly and it turns
+   around mid-slide instead of jumping. shell.js measures the checked option
+   (.measured: --thumb-x / --thumb-w), so options of different widths line up; the
+   rules below are the equal-width fallback without JS. */
 .seg { position: relative; display: flex; background: var(--surface-3); border-radius: var(--r2); padding: 3px; gap: 3px; isolation: isolate; }
 .seg-opt { flex: 1; position: relative; margin: 0; }
 .seg-opt input { position: absolute; opacity: 0; width: 0; height: 0; }
@@ -209,11 +217,14 @@ select { appearance: none; padding-right: 34px; background-repeat: no-repeat; ba
   width: calc(50% - 4.5px); border-radius: 8px; background: var(--surface); box-shadow: var(--sh-1);
   transition: transform var(--spring-t) var(--spring); }
 .seg:has(.seg-opt:nth-child(2) input:checked)::before { transform: translateX(calc(100% + 3px)); }
-/* three or four options (club start picker): narrower thumb, more stops */
+/* three to five options (club start picker): narrower thumb, more stops */
 .seg:has(> .seg-opt:nth-child(3))::before { width: calc((100% - 12px) / 3); }
 .seg:has(> .seg-opt:nth-child(4))::before { width: calc((100% - 15px) / 4); }
 .seg:has(.seg-opt:nth-child(3) input:checked)::before { transform: translateX(calc(200% + 6px)); }
 .seg:has(.seg-opt:nth-child(4) input:checked)::before { transform: translateX(calc(300% + 9px)); }
+.seg:has(> .seg-opt:nth-child(5))::before { width: calc((100% - 18px) / 5); }
+.seg:has(.seg-opt:nth-child(5) input:checked)::before { transform: translateX(calc(400% + 12px)); }
+.seg.measured::before { width: var(--thumb-w) !important; transform: translateX(var(--thumb-x)) !important; }
 .seg:has(> .seg-opt:nth-child(4)) .seg-opt span { padding: 7px 6px; }
 @supports not selector(:has(*)) {
   .seg::before { display: none; }
@@ -258,14 +269,16 @@ details.more > summary .aside.changed { color: var(--brand); }
 details.more > summary .aside { margin-left: auto; color: var(--faint); font-weight: 500; font-size: 12px; }
 details.more > .inner { padding: 4px 14px 16px; }
 .label .sub { display: block; font-weight: 500; font-size: 12px; color: var(--faint); margin-top: 2px; }
-.shape-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.shape-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+details.more .inner .field { margin-bottom: 14px; }
+details.more .inner .hint { margin-top: 4px; }
 .shape-card { margin: 0; position: relative; cursor: pointer; }
 .shape-card input { position: absolute; opacity: 0; width: 0; height: 0; }
-.shape-card > span { display: grid; grid-template-columns: 22px 1fr; column-gap: 8px; row-gap: 2px; align-items: center;
-  padding: 9px 10px; border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--surface);
+.shape-card > span { display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center;
+  padding: 7px 4px; border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--surface);
   transition: border-color .15s, background-color .15s; height: 100%; box-sizing: border-box; }
-.shape-card svg { width: 20px; height: 20px; color: var(--faint); grid-row: 1; }
-.shape-card b { font-size: 13.5px; color: var(--ink); }
+.shape-card svg { width: 18px; height: 18px; color: var(--faint); }
+.shape-card b { font-size: 12px; color: var(--ink); white-space: nowrap; }
 .shape-card small { grid-column: 1 / -1; font-size: 11.5px; line-height: 1.35; color: var(--faint); font-weight: 500; }
 .shape-card input:checked + span { border-color: var(--brand); background: var(--brand-soft); }
 .shape-card input:checked + span svg { color: var(--brand); }
@@ -275,7 +288,7 @@ details.more > .inner { padding: 4px 14px 16px; }
 .input-unit .pm { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--faint);
   font-size: 14px; pointer-events: none; }
 .input-unit input { padding-left: 26px; }
-.switches { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.switches { display: flex; flex-direction: column; gap: 9px; margin-top: 2px; }
 .switch { display: flex; align-items: flex-start; gap: 10px; margin: 0; cursor: pointer; font-weight: 500; }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .switch .track { flex: 0 0 auto; width: 34px; height: 20px; border-radius: 999px; background: var(--line-2);
@@ -286,7 +299,8 @@ details.more > .inner { padding: 4px 14px 16px; }
 .switch input:checked + .track::after { transform: translateX(14px); }
 .switch input:focus-visible + .track { box-shadow: var(--ring); }
 .switch b { display: block; font-size: 13.5px; color: var(--ink); font-weight: 600; }
-.switch small { display: block; font-size: 12px; color: var(--faint); margin-top: 1px; }
+.switch small { display: inline; font-size: 12px; color: var(--faint); margin-left: 6px; font-weight: 500; }
+.switch b { display: inline; }
 details.more::details-content { block-size: 0; overflow: clip; opacity: 0;
   transition: block-size var(--spring-t) var(--spring), opacity .25s, content-visibility var(--spring-t) allow-discrete; }
 details.more[open]::details-content { block-size: auto; opacity: 1; }
