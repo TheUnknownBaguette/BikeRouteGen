@@ -166,6 +166,18 @@ def test_workout_text_matches_the_owner_style():
     assert text.startswith("Route: Test route from CBC.")
 
 
+def test_header_carries_no_step_like_tokens():
+    c = _out_back(30.0)
+    wk = workout.parse_workout(TEMPO_2X12)
+    c.workout_fit = workout.fit_workout(c, NORTH_WIND, wk, 17.0)
+    text = workout.intervals_text(c, NORTH_WIND, wk, 17.0,
+                                  route_name="Dec 19 · 33.4 mi lollipop · Top pick 3x",
+                                  start_name="CBC")
+    head = text.split("\n\n")[0]
+    assert head.startswith("Route: Dec 19 lollipop Top pick from CBC.")
+    assert not re.search(r"\d+(\.\d+)? ?(mi|km)\b|\b\d+x\b", head)
+
+
 def test_road_names_that_look_like_targets_are_cleaned():
     assert workout.clean_name("CR 900N") == "CR 900N"
     assert workout.clean_name("County Road 1200 East") == "CR 1200E"

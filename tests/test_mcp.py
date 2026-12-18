@@ -105,6 +105,9 @@ def test_tools_are_listed_with_schemas():
                           "get_wind", "list_saved_starts"}
     props = tools["plan_route"]["inputSchema"]["properties"]
     assert {"start", "distance", "start_time", "pace_mph", "workout"} <= set(props)
+    # the server runs in UTC: a missing start time must not silently mean server-"now"
+    assert "start_time" in tools["plan_route"]["inputSchema"]["required"]
+    assert "start_time" in tools["get_wind"]["inputSchema"]["required"]
 
 
 def test_plan_route_with_a_workout_then_files_and_starts(monkeypatch):
@@ -146,7 +149,8 @@ def test_plan_route_rejects_a_bad_workout_without_planning(monkeypatch):
     _stub_planner(monkeypatch)
     bad = {"efforts": [{"label": "x", "duration_min": 10, "target_pct_ftp": [300, 320]}]}
     _, r = _run([INIT, _call("plan_route", {"start": "40.1,-88.2", "distance": 20,
-                                                 "workout": bad})])
+                                            "start_time": "2026-12-19T09:00",
+                                            "workout": bad})])
     out = _result(r)
     assert out["status"] == "error" and "target_pct_ftp" in out["error"]
 

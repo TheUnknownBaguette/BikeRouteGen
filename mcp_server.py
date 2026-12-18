@@ -221,12 +221,21 @@ def _summary(plan_id: str, job: dict) -> dict:
     }
 
 
-def _parse_start_time(text: str | None) -> str:
-    """ISO / free text -> the planner's naive local time string ('now' if empty)."""
-    if not text or str(text).strip().lower() == "now":
-        return "now"
+# Required on purpose: the server's clock is UTC on Render, and the forecast is in the
+# START's local time, so "now" on the server would look up the wrong hour anywhere
+# but in UTC. Claude knows the rider's date and time; it passes local wall-clock time.
+START_TIME_DOC = ("Local wall-clock start time at the start point, ISO, e.g. "
+                  "2026-12-19T09:00. Any UTC offset is ignored (the time is read as local "
+                  "there). For 'right now', pass the rider's current local time.")
+
+
+def _parse_start_time(text: str) -> str:
+    """ISO / free text -> the planner's naive local time string. An offset is dropped,
+    not converted: the time is the local wall-clock time at the start."""
+    if not text or not str(text).strip():
+        raise ValueError("start_time is required (local time at the start, ISO)")
     t = dateparser.parse(str(text))
-    return t.replace(tzinfo=None).isoformat(timespec="minutes")   # already local wall time
+    return t.replace(tzinfo=None).isoformat(timespec="minutes")
 
 
 # --------------------------------------------------------------------------- #
@@ -276,9 +285,8 @@ def plan_route(
     start: Annotated[str, Field(description="Saved start name (see list_saved_starts), "
                                             "an address, or 'lat,lng'.")],
     distance: Annotated[float, Field(gt=0, le=155, description="Ride distance in `unit`.")],
+    start_time: Annotated[str, Field(description=START_TIME_DOC)],
     unit: Annotated[Literal["mi", "km"], Field(description="Distance unit.")] = "mi",
-    start_time: Annotated[str | None, Field(description="Local start time, ISO "
-                                            "(e.g. 2026-12-19T09:00), or omit for now.")] = None,
     pace_mph: Annotated[float, Field(ge=5, le=30, description="Still-air average speed "
                                      "in mph (headwinds slow it, tailwinds speed it).")] = 17.0,
     ride_type: Annotated[Literal["road", "gravel", "mixed"],
@@ -443,12 +451,11 @@ def send_to_rwgps(
                       "FROM) from a start time, to decide indoor vs outdoor or the best hour "
                       "without planning a route.")
 def get_wind(
+    start_time: Annotated[str, Field(description=START_TIME_DOC)],
     lat: Annotated[float | None, Field(ge=-90, le=90, description="Latitude.")] = None,
     lng: Annotated[float | None, Field(ge=-180, le=180, description="Longitude.")] = None,
     start: Annotated[str | None, Field(description="Or a saved start name instead of "
                                        "lat/lng.")] = None,
-    start_time: Annotated[str | None, Field(description="Local start time, ISO; omit "
-                                            "for now.")] = None,
     hours: Annotated[int, Field(ge=1, le=24, description="Hours to cover.")] = 6,
 ) -> dict[str, Any]:
     if start:
@@ -463,7 +470,7 @@ def get_wind(
     except (ValueError, OverflowError) as exc:
         return {"status": "error", "error": str(exc)[:200]}
     import datetime as dt
-    when = (dt.datetime.now() if when_s == "now" else dt.datetime.fromisoformat(when_s))
+    when = dt.datetime.fromisoformat(when_s)
     rows = windmod.hourly_forecast(lat, lng, when, hours)
     if not rows:
         return {"status": "error", "error": "Couldn't fetch a wind forecast for that "

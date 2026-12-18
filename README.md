@@ -208,7 +208,7 @@ daily cap), so treat it like a password; change `MCP_SECRET` to revoke it.
 
 | Tool | What it does |
 |---|---|
-| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit, start time, pace, ride type, optional shapes / ride area / direction / `workout`. Returns a `plan_id`, and per route option: distance, climb, time, wind (summary, headwind/tailwind share), road notes, effort placements, the Intervals.icu workout text, and a share link. If a plan takes over ~20 s it answers `status: running`; then Claude calls `get_plan`. |
+| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit, local start time (required: the server clock is UTC), pace, ride type, optional shapes / ride area / direction / `workout`. Returns a `plan_id`, and per route option: distance, climb, time, wind (summary, headwind/tailwind share), road notes, effort placements, the Intervals.icu workout text, and a share link. If a plan takes over ~20 s it answers `status: running`; then Claude calls `get_plan`. |
 | `get_plan` | the result of a running (or recent) plan. Plans are kept 6 h. |
 | `get_route_file` | GPX or TCX download link (1 h) with course points at every effort's start and end. |
 | `send_to_rwgps` | uploads the route (TCX, with turn cues + effort points) and returns its Ride with GPS URL. |

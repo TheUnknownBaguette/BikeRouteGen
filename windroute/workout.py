@@ -338,7 +338,7 @@ def _until(p: Profile, j: int) -> str:
             if text.startswith("Turn "):
                 text = text[5:]
             return text[0].lower() + text[1:]
-    return f"the {km:.1f} km mark"
+    return "the end of the straight"
 
 
 def fit_workout(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
@@ -593,9 +593,14 @@ def _effort_line(pl: Placement) -> str:
             f"until {_clean_header(short_road(pl.until))}.")
 
 
+_HEADER_TOKEN = re.compile(r"\b\d+(\.\d+)? ?(mi|km|m|s|h|x|%|w|rpm)\b", re.I)
+
+
 def _clean_header(text: str) -> str:
-    """Header text with repeat-like tokens ('3x') removed (Intervals reads them)."""
-    return " ".join(w for w in text.split() if not re.match(r"^\d+x$", w, re.I))
+    """Header text without anything Intervals could read as a step part (a repeat
+    '3x', a distance '33.4 mi', a target '80%'): the owner's headers carry none."""
+    text = _HEADER_TOKEN.sub("", text)
+    return " ".join(w for w in text.split() if w not in ("·", "-", "|"))
 
 
 def intervals_text(c: Candidate, wind: Wind, workout: Workout | None, speed_mph: float,
