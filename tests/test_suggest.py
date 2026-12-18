@@ -149,3 +149,11 @@ def test_digits_without_house_number_can_still_match_a_town():
         assert geocode.geocode("Mokena 60448")[2] == "Mokena, Illinois, US"
     finally:
         _restore(saved)
+
+
+def test_fresh_form_is_marked_so_the_page_can_fill_the_last_start():
+    import webapp
+    c = webapp.app.test_client()
+    assert b'id="location" name="location" value="Chicago, IL" data-fresh' in c.get("/").data
+    # "Edit plan" brings back the rider's own inputs: never replaced
+    assert b"data-fresh" not in c.get("/?edit=1&location=Urbana%2C+IL").data

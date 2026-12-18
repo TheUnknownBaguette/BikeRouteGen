@@ -86,7 +86,7 @@
   if (dataEl) {
     var payload;
     try { payload = JSON.parse(dataEl.textContent || "{}"); } catch (e) { payload = null; }
-    if (payload) results(payload, 0);
+    if (payload) results(payload, 0, true);
   } else if (document.getElementById("share-root")) {
     if (!window.wrShare) return;
     // a different share link pasted into the same tab only changes the #fragment
@@ -162,7 +162,7 @@
   }
 
   // ======================================================== results
-  function results(payload, firstId) {
+  function results(payload, firstId, own) {
     var routes = payload.routes || [];
     if (!routes.length) return;
     var unitMi = payload.unit !== "km";
@@ -208,7 +208,9 @@
 
     var start = routes[0].coords[0];
     startPin(start).addTo(map).bindPopup("Start / finish");
-    store(LAST_KEY, { lat: start[0], lng: start[1] });
+    // your own plan's start becomes the form's default; a shared link's (maybe a
+    // friend's home) doesn't
+    if (own) store(LAST_KEY, { lat: start[0], lng: start[1], label: plan.label || "" });
 
     function openSV(latlng) {
       L.popup().setLatLng(latlng).setContent(svPopupHtml(latlng.lat, latlng.lng)).openOn(map);
