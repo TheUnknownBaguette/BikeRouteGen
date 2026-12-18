@@ -20,16 +20,25 @@ except ImportError:
 # --------------------------------------------------------------------------- #
 # GPX (no dependencies — it's just XML)
 # --------------------------------------------------------------------------- #
-def write_gpx(coords, path, name="WindRoute"):
-    """coords: [(lat, lng), ...]. Writes a single-track GPX importable by RWGPS."""
+def gpx_text(coords, name="WindRoute", waypoints=None):
+    """GPX text for a route. `waypoints` = [(lat, lng, name, desc)] become <wpt>s
+    (e.g. a workout's effort starts/ends, shown on a head unit's map)."""
     pts = "\n".join(f'   <trkpt lat="{lat:.6f}" lon="{lng:.6f}" />' for lat, lng in coords)
-    gpx = (
+    wpts = "".join(f' <wpt lat="{lat:.6f}" lon="{lng:.6f}"><name>{escape(str(n))}</name>'
+                   f'<desc>{escape(str(d))}</desc></wpt>\n'
+                   for lat, lng, n, d in (waypoints or []))
+    return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<gpx version="1.1" creator="windroute" '
         'xmlns="http://www.topografix.com/GPX/1/1">\n'
-        f' <trk><name>{escape(str(name))}</name><trkseg>\n{pts}\n </trkseg></trk>\n'
+        f'{wpts} <trk><name>{escape(str(name))}</name><trkseg>\n{pts}\n </trkseg></trk>\n'
         '</gpx>\n'
     )
+
+
+def write_gpx(coords, path, name="WindRoute", waypoints=None):
+    """coords: [(lat, lng), ...]. Writes a single-track GPX importable by RWGPS."""
+    gpx = gpx_text(coords, name, waypoints)
     with open(path, "w", encoding="utf-8") as f:
         f.write(gpx)
     return path
