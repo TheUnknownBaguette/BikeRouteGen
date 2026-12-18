@@ -241,7 +241,7 @@ from the ride (e.g. `jun14-30mi-loop-Swind.gpx`; `-o myride` forces `myride.*`,
 | `--classify` | Detect the terrain and adapt the tuning (weights, shapes, quiet zones). Off by default. |
 | `--refine` | Nudge the top routes' corners to squeeze out a better score (more API calls). |
 | `--corrections / --no-corrections` | Apply your "I rode this" notes (on by default). |
-| `--candidates` | How many routes to generate (default 12). |
+| `--candidates` | How many routes to generate (default 10). |
 | `-o, --out` | Output basename. |
 | `--to-rwgps best\|all` | Also add the pick (or all three) to your Ride with GPS account. |
 
