@@ -192,7 +192,10 @@ def test_web_club_mode(monkeypatch):
     monkeypatch.setattr(webapp, "_rate_limited", lambda ip: False)
     page = webapp.app.test_client().get("/").data.decode()
     assert 'name="club_start"' in page and "Plan a club ride" in page
-    assert 'id="location"' not in page and 'name="ride_area"' not in page
+    assert 'name="ride_area"' not in page
+    # "Your address": the address search is there, but hidden until it's picked
+    assert 'value="own"' in page and '<div id="own-start" hidden>' in page
+    assert 'id="location"' in page and ">Full planner</a>" in page
     seen = {}
 
     def fake_plan(**kw):
@@ -204,6 +207,10 @@ def test_web_club_mode(monkeypatch):
     assert seen["club"] is c and seen["club_start"] == "b" and seen["ride_area"] is None
     webapp.app.test_client().post("/plan", data={"club_start": "nope", "distance": "20"})
     assert seen["club_start"] == "a"                       # unknown start -> the first
+    webapp.app.test_client().post("/plan", data={"club_start": "own", "distance": "20",
+                                                 "location": "Urbana, IL"})
+    assert seen["club"] is c and seen["club_start"] == "own"
+    assert seen["location"] == "Urbana, IL"
 
 
 def test_one_service_serves_both_sites_by_host(monkeypatch):
@@ -358,3 +365,31 @@ def test_club_results_list_the_picks_and_a_few_more(monkeypatch, tmp_path):
     kw = dict(unit="mi", ride_type="road", pace=17, distance=10)
     assert len(webapp.build_results(r, club=c, **kw)["routes"]) == 1 + 5
     assert len(webapp.build_results(r, **kw)["routes"]) == 9
+
+
+@pytest.mark.parametrize("where,in_town", [(_destination(*START, 45, 2.0), True),
+                                          (_destination(*START, 45, 30.0), False)])
+def test_own_address_leans_on_club_roads_only_in_town(monkeypatch, where, in_town):
+    seen = {}
+
+    def fake_generate(lat, lng, target_km, ride_type, api_key, **kw):
+        seen.update(kw)
+        co = _line((lat, lng), 180, 8) + _line((lat, lng), 180, 8)[-2::-1]
+        return [Candidate(coords=co, distance_km=16, ascent_m=0, paved_frac=1,
+                          unpaved_frac=0, shape="loop")]
+
+    monkeypatch.setattr(planner.engine, "generate_candidates", fake_generate)
+    monkeypatch.setattr(planner.engine, "geocode",
+                        lambda loc, near=None: (where[0], where[1], "My house"))
+    monkeypatch.setattr(planner.engine, "get_wind",
+                        lambda *a, **k: Wind(180, 8, 10, "2026-10-19T08:00"))
+    c = _test_club()
+    c.library = [{"name": "Classic", "start": "a", "km": 16.0, "loop": False,
+                  "coords": [list(p) for p in _line(START, 270, 8)], "eles": [],
+                  "names": []}]
+    r = planner.plan_routes("my house", 10, club=c, club_start="own", api_key="k",
+                            fast_roads=False, corrections=False, wind_exposure=False)
+    assert r.location_label == "My house"
+    assert "club loop" not in seen["shapes"] and seen["club_exits"] is None
+    assert all(x.shape != "club route" for x in r.ranked)   # club routes start elsewhere
+    assert any("club roads: this start is in town" in n for n in r.notes) == in_town

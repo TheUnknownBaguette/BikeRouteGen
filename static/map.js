@@ -131,13 +131,27 @@
     else map.setView([39.5, -96], 4);                    // continental US
     moved();                                             // the opening view counts too
 
-    // club mode: the start is one of the club's start points, picked in the form
+    // club mode: the start is one of the club's start points, picked in the form,
+    // or "Your address" (value "own"), which opens the address search + map clicks
     var clubStarts = document.querySelectorAll('input[name="club_start"]');
+    function ownStart() {
+      var r = document.querySelector('input[name="club_start"]:checked');
+      return !clubStarts.length || (r && r.value === "own");
+    }
     if (clubStarts.length) {
       var addr = document.getElementById("club-address");
+      var ownBox = document.getElementById("own-start");
       clubStarts.forEach(function (r) {
         r.addEventListener("change", function () {
           if (!r.checked) return;
+          var own = r.value === "own";
+          if (ownBox) ownBox.hidden = !own;
+          if (addr) addr.hidden = own;
+          if (own) {                       // start over from the address box
+            pLat.value = ""; pLng.value = ""; pLabel.value = ""; loc.value = "";
+            loc.focus();
+            return;
+          }
           pLat.value = r.dataset.lat; pLng.value = r.dataset.lng;
           if (addr) addr.textContent = r.dataset.address || "";
           setStart(+r.dataset.lat, +r.dataset.lng, 13);
@@ -145,10 +159,10 @@
         });
       });
       if (isFinite(lat0)) map.setView([lat0, lng0], 13);
-      return;
     }
 
     map.on("click", function (e) {
+      if (!ownStart()) return;                // a club start is picked: clicks don't move it
       var lat = e.latlng.lat, lng = e.latlng.lng;
       // A street address in the box (one the geocoders only know to the street, say)
       // and a click near it: the click pins that address at the door, keeping its

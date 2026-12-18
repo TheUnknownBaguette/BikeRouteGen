@@ -43,6 +43,7 @@ EXIT_REACH_KM = 9.0        # ... and followed at most this far to see where they
 EXIT_SHARED_M = 40.0       # rides within this of the typical path are still "together"
 EXIT_MIN_RIDES = 4         # an exit needs at least this many ride legs
 EXIT_WAYPOINTS = 4         # waypoints a club candidate routes through on each exit
+OWN_START = "own"              # a club plan from the rider's own address, not a club start
 COUNTRY_WEIGHT_DEFAULT = 0.2   # w_club_country: per share of country riding on club roads
 EXIT_MATCH_KM = 1.0        # a rebuilt exit ending this close to an old one is the same exit
 DATA_FILE = "club_data.json"
@@ -523,9 +524,14 @@ class Club:
         s = self.start(start_id) or self.starts[0]
         return (s["lat"], s["lng"])
 
-    def score_fields(self, c, start_id):
-        """Set the club fields the scorer reads on candidate `c`."""
-        center = self._center(start_id)
+    def in_town(self, lat, lng) -> bool:
+        """Is (lat, lng) inside the club's town area?"""
+        return _haversine_km(self.center, (lat, lng)) <= self.town_km
+
+    def score_fields(self, c, start_id, center=None):
+        """Set the club fields the scorer reads on candidate `c` (town measured
+        around `center`, else around the club start)."""
+        center = center or self._center(start_id)
         c.club_frac = self.roads.town_fraction(c.coords, center, self.town_km)
         c.club_country_frac = self.roads.country_fraction(c.coords, center, self.town_km)
 

@@ -22,6 +22,7 @@ from dateutil import parser as dateparser
 
 from . import engine, exposure, surface, zones, regions, learn
 from . import workout as workout_mod
+from .club import OWN_START
 from .corrections import CorrectionCache
 
 SURFACE_DISAGREE = 0.10   # |ORS unpaved - OSM unpaved| above this -> flag a route
@@ -96,6 +97,9 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     the ride starts at that club start (`location` is ignored), about half the
     candidates leave town on the club's exits ("club loop"), and every route earns
     the club-roads bonus for its in-town riding on the club's roads.
+    `club_start="own"` starts at `location` instead: inside the club's town area the
+    routes still earn the club-roads bonus (no exits or club routes: those start at
+    the club starts); anywhere else it's a plain plan.
 
     `lookup_wait_s` (None = FAST_WAIT_S / SERVICE_WAIT_S) is how long, once the routes
     are ready, to wait for the OSM speed-limit and service-road reads. The web form
@@ -108,7 +112,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     `efforts: []`) leaves the ranking exactly as without it.
     """
     workout = workout_mod.parse_workout(workout)      # bad input fails before any lookup
-    if club is not None:
+    own = club is not None and club_start == OWN_START
+    if club is not None and not own:
         st = club.start(club_start) or club.starts[0]
         club_start = st["id"]
         location, location_label = f"{st['lat']},{st['lng']}", st["name"]
@@ -131,6 +136,15 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     notes: list = []
     sw = _Stopwatch()
     lat, lng, label = engine.geocode(location, near=near)
+    club_center = None                        # club plan from the rider's own address:
+    if own:                                   # club roads only count in town
+        if club.in_town(lat, lng):
+            club_center = (lat, lng)
+            notes.append("club roads: this start is in town, so routes still lean "
+                         "toward the club's roads (the club's exits start at the club "
+                         "starts, so they aren't used from here)")
+        else:
+            club = None
     num = engine.missing_house_number(location, label)
     if num and not location_label:
         notes.append(f"start: couldn't find house number {num} on the map, so this "
@@ -181,6 +195,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     if club is not None:
         weights = replace(weights, w_club=club.weight,
                           w_club_country=club.country_weight)
+    if club is not None and not own:
         mixed = []                                # club loops alternate with the rest
         for s in shape_list:
             mixed += ["club loop", s]
@@ -226,16 +241,17 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         lat, lng, target_km, ride_type, api_key, n=candidates,
         shapes=shape_list, into_wind_bearing=aim, zone=zone,
         loop_geom=loop_geom,
-        club_exits=club.exits_for(club_start) if club is not None else None)
+        club_exits=club.exits_for(club_start) if club is not None and not own else None)
     if club is not None:
-        mine = club.library_candidates(club_start, target_km, tolerance_km)
+        mine = ([] if own
+                else club.library_candidates(club_start, target_km, tolerance_km))
         if mine:
             cands += mine
             notes.append(f"club routes: {len(mine)} of the club's own routes from here "
                          f"fit this distance (loops counted both ways round), scored "
                          f"alongside the new routes")
         for c in cands:
-            club.score_fields(c, club_start)
+            club.score_fields(c, club_start, center=club_center)
     # Service roads / parking lots: one small OSM read along the routes' unnamed
     # stretches, running while the surface + traffic steps below go on.
     service_job = (_background.submit(surface.service_roads_for, cands)
@@ -330,7 +346,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             busy_baseline=busy_baseline, osm_src=osm_src, corr_cache=corr_cache,
             speed_mph=speed_mph, fast_src=fast_src, service_src=service_src,
             ride_type_for_service=ride_type,
-            club_score=(lambda c: club.score_fields(c, club_start)) if club else None)
+            club_score=(lambda c: club.score_fields(c, club_start, center=club_center))
+            if club else None)
         if note:
             notes.append(note)
         if classify and cands:                   # refined geometry can shift the floor

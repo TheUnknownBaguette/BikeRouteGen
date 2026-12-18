@@ -2,6 +2,7 @@
 {% block title %}{% if club %}{{ club.name }} — route planner{% else %}windroute — wind-smart cycling routes{% endif %}{% endblock %}
 {% block head_actions %}
   {% if club and club.website %}<a class="btn sm" href="{{ club.website }}" title="Back to {{ club.name }}">&larr; Club site</a>{% endif %}
+  {% if club %}<a class="btn sm" href="{{ main_site_url }}" title="The full planner: start anywhere, ride areas and every option">Full planner</a>{% endif %}
   <a class="btn sm" href="{{ url_for('about') }}">About</a>
 {% endblock %}
 
@@ -18,6 +19,7 @@
 
   <form method="post" action="/plan" id="planform">
     {% if club %}
+    {% set own = d.club_start == 'own' %}
     {% set cs = club.start(d.club_start) or club.starts[0] %}
     <div class="field">
       <span class="label">Start</span>
@@ -25,14 +27,29 @@
         {% for s in club.starts %}
         <label class="seg-opt"><input type="radio" name="club_start" value="{{ s.id }}"
           data-lat="{{ s.lat }}" data-lng="{{ s.lng }}" data-address="{{ s.address }}"
-          {{ 'checked' if s.id == cs.id }}><span>{{ s.short or s.name }}</span></label>
+          {{ 'checked' if s.id == cs.id and not own }}><span>{{ s.short or s.name }}</span></label>
         {% endfor %}
+        <label class="seg-opt"><input type="radio" name="club_start" value="own"
+          {{ 'checked' if own }}><span>Your address</span></label>
       </div>
-      <p class="hint" id="club-address">{{ cs.address }}</p>
-      <input type="hidden" name="picked_lat" id="picked_lat" value="{{ cs.lat }}">
-      <input type="hidden" name="picked_lng" id="picked_lng" value="{{ cs.lng }}">
-      <input type="hidden" name="near_lat" id="near_lat">
-      <input type="hidden" name="near_lng" id="near_lng">
+      <p class="hint" id="club-address" {{ 'hidden' if own }}>{{ cs.address }}</p>
+      <div id="own-start" {{ 'hidden' if not own }}>
+      <div class="ac field-ic">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+        <input type="text" id="location" name="location" value="{{ d.location if own else '' }}"
+               placeholder="Town, address, or lat,lng" autocomplete="off" spellcheck="false"
+               data-esri-key="{{ esri_key }}">
+        <button type="button" class="locate" id="locate" title="Use my location" aria-label="Use my location">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        </button>
+        <input type="hidden" name="picked_lat" id="picked_lat" value="{{ d.picked_lat if own else cs.lat }}">
+        <input type="hidden" name="picked_lng" id="picked_lng" value="{{ d.picked_lng if own else cs.lng }}">
+        <input type="hidden" name="picked_label" id="picked_label" value="{{ d.picked_label if own else '' }}">
+        <input type="hidden" name="near_lat" id="near_lat">
+        <input type="hidden" name="near_lng" id="near_lng">
+      </div>
+        <p class="hint">Plans from any address, like the main planner. The club&rsquo;s exits only work from the club starts, so they aren&rsquo;t used here.</p>
+      </div>
     </div>
     {% else %}
     <div class="field">

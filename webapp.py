@@ -59,6 +59,12 @@ CLUB_HOSTS = {h.strip().lower() for h in os.environ.get("CLUB_HOSTS", "").split(
               if h.strip()}
 
 
+# The main site's address, for the club page's "Full planner" button.
+MAIN_SITE_URL = (os.environ.get("MAIN_SITE_URL") or os.environ.get("PUBLIC_URL")
+                 or "https://bikeroutegen.onrender.com").rstrip("/") + "/"
+OWN_START = clubmod.OWN_START   # club form: "Your address" instead of a club start
+
+
 def current_club():
     """The club this request is for, or None for the normal site."""
     if CLUB is None:
@@ -73,7 +79,8 @@ def current_club():
 def _club_context():
     # ESRI_API_KEY, when set, also goes to the page: Esri keys are made for browser
     # use (restrict it to this site's referrer in the ArcGIS dashboard).
-    return {"club": current_club(), "esri_key": os.environ.get("ESRI_API_KEY", "")}
+    return {"club": current_club(), "esri_key": os.environ.get("ESRI_API_KEY", ""),
+            "main_site_url": MAIN_SITE_URL}
 
 
 def _ors_key(club):
@@ -346,9 +353,9 @@ def plan():
 
     club = current_club()
     club_start = None
-    if club is not None:                       # club mode: one of the club's starts
-        ids = [s["id"] for s in club.starts]
-        club_start = _choice(f.get("club_start"), ids, ids[0])
+    if club is not None:                       # club mode: one of the club's starts,
+        ids = [s["id"] for s in club.starts]   # or "Your address" (club roads in town)
+        club_start = _choice(f.get("club_start"), ids + [OWN_START], ids[0])
 
     # If the user picked an autocomplete suggestion (and didn't then edit the text),
     # route from its exact coordinates but keep the readable label for display.
