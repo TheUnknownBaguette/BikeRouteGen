@@ -189,7 +189,7 @@
   function renderPanel(p) {
     var plan = p.plan || {};
     var label = String(plan.label || "Shared routes");
-    var parts = /^[-\d]/.test(label) ? [label] : label.split(", ");
+    var parts = /^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(label) ? [label] : label.split(", ");
     document.getElementById("sh-title").textContent = parts[0];
     document.title = document.title.split(" — ")[0] + " — " + parts[0];   // keeps the site name
     var lede = document.getElementById("sh-lede");

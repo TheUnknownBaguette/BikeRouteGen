@@ -250,9 +250,7 @@ def index():
     # "Edit plan" from a results page comes back here with the plan's inputs in
     # the query string (?edit=1&...), so the form opens as you left it.
     d = _form_values(request.args) if request.args.get("edit") else FORM_DEFAULTS
-    # fresh = the defaults; the page swaps in this browser's last start if it has one
-    return render_template("index.html", d=d, all_shapes=ALL_SHAPES, error=None,
-                           fresh=not request.args.get("edit"))
+    return render_template("index.html", d=d, all_shapes=ALL_SHAPES, error=None)
 
 
 @app.route("/about")

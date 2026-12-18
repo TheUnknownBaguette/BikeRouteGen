@@ -215,7 +215,7 @@
       // and onto the recent starts the search box offers first (however you entered
       // it: picked, typed + Enter or a pin; bare lat,lng pins aren't worth listing)
       var label = plan.label || "";
-      if (label && !/^[-\d]/.test(label)) {
+      if (label && !/^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(label)) {   // a bare lat,lng pin
         var rec = load("windroute:recent-starts");
         rec = (Array.isArray(rec) ? rec : []).filter(function (r) {
           return r && r.label !== label &&

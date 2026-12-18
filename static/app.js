@@ -40,40 +40,6 @@
   });
 })();
 
-// A fresh form opens on this browser's last start (the last plan's start, else the
-// last suggestion picked), not the stock default. Saved only in this browser, so each
-// rider gets their own. Runs before map.js, which then centres on it with the pin.
-(function () {
-  var loc = document.getElementById('location');
-  var pLat = document.getElementById('picked_lat'), pLng = document.getElementById('picked_lng');
-  var pLabel = document.getElementById('picked_label');
-  if (!loc || !pLat || !pLng || !loc.hasAttribute('data-fresh') || pLat.value) return;
-  var last = null, recent = [];
-  try {
-    last = JSON.parse(localStorage.getItem('windroute:last-start') || 'null');
-    recent = JSON.parse(localStorage.getItem('windroute:recent-starts') || '[]');
-    if (!Array.isArray(recent)) recent = [];
-  } catch (e) { return; }
-  var pick = null;
-  if (last && isFinite(last.lat) && isFinite(last.lng)) {
-    var lat = +last.lat, lng = +last.lng, label = last.label;
-    if (!label) recent.some(function (r) {       // a plan saved before labels were kept
-      if (Math.abs(r.lat - lat) < 0.0015 && Math.abs(r.lng - lng) < 0.002) { label = r.label; return true; }
-    });
-    pick = { lat: lat, lng: lng, label: label || lat.toFixed(5) + ', ' + lng.toFixed(5) };
-  } else if (recent[0] && isFinite(recent[0].lat) && recent[0].label) {
-    pick = recent[0];
-  }
-  if (!pick) return;
-  pLat.value = pick.lat; pLng.value = pick.lng; loc.value = pick.label;
-  if (pLabel) pLabel.value = pick.label;
-  // first click selects it all, so typing a different start just replaces it
-  loc.addEventListener('focus', function once() {
-    loc.removeEventListener('focus', once);
-    if (loc.value === pick.label) setTimeout(function () { loc.select(); }, 0);
-  });
-})();
-
 // Tell the map a start point was chosen in the panel (suggestion / my location).
 function wrPicked(lat, lng, label) {
   var f = function (id, v) { var el = document.getElementById(id); if (el) el.value = v; };
@@ -172,7 +138,8 @@ function wrPicked(lat, lng, label) {
     catch (e) { return []; }
   }
   function saveRecent(it) {
-    if (!it || !it.label || /^[-\d]/.test(it.label)) return;    // skip raw lat,lng pins
+    if (!it || !it.label || /^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(it.label)) return;    // skip raw lat,lng pins
+    // (not house-number addresses: "5205 Kingston Ave" starts with a digit too)
     var r = loadRecent().filter(function (x) { return x.label !== it.label; });
     r.unshift({ label: it.label, lat: +it.lat, lng: +it.lng });
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(r.slice(0, RECENT_MAX))); } catch (e) {}
