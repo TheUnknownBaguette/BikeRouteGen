@@ -335,11 +335,11 @@ def test_country_weight():
     assert on.total_score - off.total_score == pytest.approx(0.2)
 
 
-def test_club_results_show_the_picks_only(monkeypatch, tmp_path):
-    """Club pages list today's picks; the main site still lists every route."""
+def test_club_results_list_the_picks_and_a_few_more(monkeypatch, tmp_path):
+    """Club pages list the picks + the next 5 best; the main site lists every route."""
     def fake_generate(lat, lng, target_km, ride_type, api_key, **kw):
         out = []
-        for b in (0, 90, 180, 270):
+        for b in range(0, 360, 40):                        # 9 routes
             co = _line((lat, lng), b, 8) + _line((lat, lng), b, 8)[-2::-1]
             out.append(Candidate(coords=co, distance_km=16, ascent_m=0, paved_frac=1,
                                  unpaved_frac=0, shape="loop"))
@@ -356,5 +356,5 @@ def test_club_results_show_the_picks_only(monkeypatch, tmp_path):
     r = planner.plan_routes("ignored", 10, club=c, club_start="a", api_key="k",
                             fast_roads=False, corrections=False, wind_exposure=False)
     kw = dict(unit="mi", ride_type="road", pace=17, distance=10)
-    assert len(webapp.build_results(r, club=c, **kw)["routes"]) == 1
-    assert len(webapp.build_results(r, **kw)["routes"]) == 4
+    assert len(webapp.build_results(r, club=c, **kw)["routes"]) == 1 + 5
+    assert len(webapp.build_results(r, **kw)["routes"]) == 9

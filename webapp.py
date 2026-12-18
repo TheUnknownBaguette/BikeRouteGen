@@ -504,11 +504,12 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
 
     # Every ranked candidate gets a card, a map line and a GPX: the recommended +
     # alternatives first (each with its headline), then the rest in rank order.
-    # Club mode shows the picks only: club riders want today's route, not a list.
+    # Club mode keeps the list short: the picks + the next few best routes.
     option_of = {id(o.candidate): o for o in result.options}
-    order = [o.candidate for o in result.options]
-    if club is None:
-        order += [c for c in result.ranked if id(c) not in option_of]
+    rest = [c for c in result.ranked if id(c) not in option_of]
+    if club is not None:
+        rest = rest[:CLUB_MORE_CANDIDATES]
+    order = [o.candidate for o in result.options] + rest
     rank_of = {id(c): i + 1 for i, c in enumerate(result.ranked)}
     dlnames = render.dedupe_names([
         render.route_basename(result.when, c.distance_km, unit, c.shape,
@@ -617,6 +618,7 @@ def share():
 
 # Route colors: the recommended route + alternatives (distinct and readable on the
 # muted map in light and dark), then one shared color for the other candidates.
+CLUB_MORE_CANDIDATES = 5     # club pages: routes listed under "More candidates"
 ROUTE_COLORS = ["#2563eb", "#ea580c", "#0d9488", "#c026d3"]
 CANDIDATE_COLOR = "#7c3aed"
 # Card fields carried in the page payload (and so in share links).
