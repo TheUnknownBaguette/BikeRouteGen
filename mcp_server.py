@@ -41,6 +41,8 @@ PLAN_WAIT_S = float(os.environ.get("MCP_PLAN_WAIT_S", "20"))   # then return a j
 PLAN_TTL_S = 6 * 3600
 PLAN_MAX = 40
 INLINE_MAX_BYTES = 300_000
+LOOKUP_WAIT_S = 12.0     # no form prefetch here: give the OSM traffic / service reads
+                         # time on a cold start (well inside PLAN_WAIT_S + get_plan)
 CLUB_JSON = Path(__file__).parent / "club" / "club.json"
 
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="mcp-plan")
@@ -129,7 +131,7 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
         ride_type=inputs["ride_type"], shapes=inputs["shapes"],
         ride_area=inputs["ride_area"], tolerance=inputs["tolerance"],
         speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
-        workout=inputs["workout"])
+        workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S)
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
     view = webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],
@@ -472,6 +474,10 @@ def get_wind(
     import datetime as dt
     when = dt.datetime.fromisoformat(when_s)
     rows = windmod.hourly_forecast(lat, lng, when, hours)
+    try:                                   # a plan from here usually follows: warm the
+        planner.prefetch_area(lat, lng, 60.0, exact=True)   # road lookups for it now
+    except Exception:
+        pass
     if not rows:
         return {"status": "error", "error": "Couldn't fetch a wind forecast for that "
                                             "place and time."}

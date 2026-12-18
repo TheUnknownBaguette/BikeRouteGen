@@ -152,6 +152,8 @@ def test_workout_text_steps_add_up_and_parse(spec):
     total = sum(float(re.search(r" (\d+(?:\.\d)?)km ", ln).group(1)) for ln in steps)
     assert abs(total - _polyline_km(c.coords)) <= 0.1
     assert steps[-1] == "- Cooldown 3km 50%"
+    if not spec["efforts"]:                 # Z2: one plain endurance step, no road name
+        assert re.match(r"^- Endurance \d+(\.\d)?km 65-72%$", steps[-2]), steps
 
 
 def test_workout_text_matches_the_owner_style():

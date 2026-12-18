@@ -569,8 +569,9 @@ def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
             warm_km = min(p.km[warm_i], (total - cool) / 2)
         if warm_km > 0.05:
             marks.append((0.0, "Warmup", _pct(*WARMUP_PCT), None))
-        via = clean_name(_main_road(p, at(warm_km), at(total - cool)))
-        marks.append((warm_km, f"Endurance {via}".strip(), _pct(*HOME_PCT), None))
+        # one long step: naming it after a single road misleads ("Endurance West
+        # Baker Road 44km"), so it's just "Endurance"
+        marks.append((warm_km, "Endurance", _pct(*HOME_PCT), None))
     marks.append((total - cool, "Cooldown", _pct(COOLDOWN_PCT), None))
 
     bounds = [round(m[0], 1) for m in marks] + [round(total, 1)]

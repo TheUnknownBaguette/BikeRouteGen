@@ -75,7 +75,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
-                workout=None) -> PlanResult:
+                workout=None, lookup_wait_s=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -96,6 +96,11 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     the ride starts at that club start (`location` is ignored), about half the
     candidates leave town on the club's exits ("club loop"), and every route earns
     the club-roads bonus for its in-town riding on the club's roads.
+
+    `lookup_wait_s` (None = FAST_WAIT_S / SERVICE_WAIT_S) is how long, once the routes
+    are ready, to wait for the OSM speed-limit and service-road reads. The web form
+    keeps it short (it prefetches); a caller with time to spare and no prefetch (the
+    MCP tools) waits longer so a cold start still gets the traffic data.
 
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
@@ -262,7 +267,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # Optional: a slow or failed lookup leaves the ranking on ORS road class alone.
     fast_src = None
     if fast_roads:
-        note, fast_src = _apply_fast_roads(cands, fast_job)
+        note, fast_src = _apply_fast_roads(cands, fast_job,
+                                           wait_s=lookup_wait_s)
         if note:
             notes.append(note)
         sw.lap("traffic")                   # the wait left on the background lookup
@@ -271,7 +277,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     if service_job is not None:
         note, service_src = _apply_service_roads(
             cands, service_job, ride_type,
-            wait_s=max(0.5, SERVICE_WAIT_S - (time.perf_counter() - service_t0)))
+            wait_s=max(0.5, max(SERVICE_WAIT_S, lookup_wait_s or 0)
+                       - (time.perf_counter() - service_t0)))
         if note:
             notes.append(note)
         sw.lap("service")
@@ -588,7 +595,7 @@ def prefetch_area(lat, lng, target_km, exact=False):
     return job
 
 
-def _apply_fast_roads(cands, job=None):
+def _apply_fast_roads(cands, job=None, wait_s=None):
     """Charge each candidate's traffic from the OSM lookup. Returns (note, src).
 
     `job` is the lookup started early (`_start_fast_roads`); a route that leaves its
@@ -598,7 +605,7 @@ def _apply_fast_roads(cands, job=None):
     ORS's busy / poor shares and the note says the check was skipped.
     """
     try:
-        src = job.result(timeout=FAST_WAIT_S) if job is not None else None
+        src = (job.result(timeout=wait_s or FAST_WAIT_S) if job is not None else None)
         if src is None or not all(src.covers(c.coords) for c in cands):
             pts = [p for c in cands for p in c.coords]
             src = surface.cached_fast_roads(*surface._bbox(pts),
