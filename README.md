@@ -305,12 +305,16 @@ mcp_server.py     the Claude connector (MCP tools over the planner)
 asgi.py           production app: Flask site + MCP endpoint (uvicorn)
 discord_bot.py    optional Discord front-end (not wired in)
 templates/        HTML: app shell, plan form, results, share, about
-static/           app.js (form, address search, When), map.js, wind.js, share.js, style.css
+static/           app.js (form, address search, When), map.js (map, routes, elevation),
+                  wind.js (wind along a route), share.js, rwgps.js (send button),
+                  shell.js (panel polish), style.css, vendor/ (Leaflet), out/ (generated, swept hourly)
 club/             club.json + club_data.json (raw rides git-ignored)
-tests/            offline unit tests (pytest)
+tests/            offline unit tests (pytest; conftest.py at the root)
 docs/archive/     finished work plans
 run.bat           double-click local launcher
 Procfile          start command for a host
+pyproject.toml    package metadata; requirements*.txt = runtime / dev deps
+.github/          CI: tests on Python 3.11 + 3.13
 ```
 
 Every front-end is a thin layer over `planner` — add one by calling it, never by

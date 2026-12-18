@@ -178,7 +178,8 @@ templates/        base (head + reading layout for about) / _macros (brand, credi
                   shell) / _stage (map overlays) / index (form) / results / share / about
 static/           style.css (all styles, light + dark) / app.js (form, address search,
                   recent starts) / map.js (basemaps, routes, selection, elevation, wind arrows)
-                  / wind.js (wind field + ride model ported from Python) / share.js (share-link
+                  / wind.js (wind field + ride model ported from Python) / rwgps.js (Send to Ride with GPS
+                  button) / share.js (share-link
                   encode/decode + shared page) / shell.js (panel scroll-edge state, iOS
                   :active fix) / vendor/ (Leaflet 1.9.4) / out/ (generated
                   GPX, gitignored, swept hourly)
