@@ -804,7 +804,10 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     log (the secret is in the path). The SDK's session manager runs once per app, so
     tests build a fresh app per request batch.
   - Tools: `plan_route` (waits up to `MCP_PLAN_WAIT_S` 20 s, else `status: running` +
-    `get_plan` poll; plans kept 6 h in memory), `get_route_file` (writes to static/out,
+    `get_plan` poll; plans kept 6 h in memory), `start_time` REQUIRED as local wall-clock time at
+    the start (Render's clock is UTC, the forecast is local; offsets are dropped, not
+    converted). The web form's empty-time "now" has the same UTC issue on Render (the
+    form prefills the local hour, so it rarely bites). `get_route_file` (writes to static/out,
     served by the existing public `/download/`, 1 h), `send_to_rwgps` (the web button's
     upload, `webapp.send_to_rwgps`), `get_wind` (`wind.hourly_forecast`, shared cache),
     `list_saved_starts` (club.json starts + env `MCP_SAVED_STARTS`: the owner's home is
