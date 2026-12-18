@@ -294,12 +294,15 @@ ALLITERATION = {
     "C": ["Cruise", "Classic", "Circuit"], "D": ["Dash", "Dart"],
     "E": ["Escape", "Express"], "F": ["Flyer", "Fondo"],
     "G": ["Getaway", "Gallop", "Grind"], "H": ["Hustle", "Hammer"],
-    "J": ["Jaunt", "Jam"], "K": ["Kicker"], "L": ["Lap", "Loop"],
+    "J": ["Jaunt", "Jam"], "K": ["Kicker"], "L": ["Lark", "Lap", "Loop"],
     "M": ["Meander", "Mash"], "O": ["Outing", "Odyssey"],
     "P": ["Pedal", "Paceline", "Prowl"], "R": ["Rambler", "Romp", "Roll"],
     "S": ["Sprint", "Spin", "Scramble"], "T": ["Trek", "Tempo", "Tour"],
     "V": ["Voyage", "Velo"], "W": ["Wander", "Whirl"], "Z": ["Zip", "Zoom"],
 }
+
+
+LOOP_WORDS = {"Loop", "Lap", "Circuit"}     # not for an out-and-back
 
 
 def _initial(name):
@@ -330,7 +333,8 @@ def candidate_names(facts, h=0):
         if facts.shape in ("loop", "rectangle") and (facts.anchor_through
                                                      or facts.anchor_is_start):
             out.append((2, f"Tour de {A}"))
-        words = ALLITERATION.get(_initial(A))
+        words = [w for w in ALLITERATION.get(_initial(A), [])
+                 if facts.shape != "out-and-back" or w not in LOOP_WORDS]
         if words:
             out.append((2, f"{A} {words[h % len(words)]}"))
         if not facts.anchor_is_start:
@@ -373,20 +377,35 @@ def route_hash(coords):
     return int(hashlib.sha1(text.encode()).hexdigest()[:12], 16)
 
 
+WIND_PREFIXES = ("Tailwind Home from ", "Into the Wind to ")
+
+
+def _weighted_pick(weighted, r):
+    total = sum(w for w, _ in weighted)
+    if not total:
+        return None
+    r %= total
+    for w, n in weighted:
+        if r < w:
+            return n
+        r -= w
+    return None
+
+
 def ordered_names(facts, h):
     """This route's names in preference order: a hash-weighted pick first, then the
-    rest by weight. The same route always gets the same order."""
+    rest by weight. The same route always gets the same order.
+
+    The pick is made among the patterns that don't depend on the wind, so a breezier
+    day can't shuffle "Homer Hustle" into "Homer Loop". A wind story ("Tailwind Home
+    from A") then takes over only for routes whose hash says so (about half), and is
+    otherwise kept as a fallback."""
     names = candidate_names(facts, h)
-    weighted = [(w, n) for w, n in names if w > 0]
-    first = None
-    if weighted:
-        total = sum(w for w, _ in weighted)
-        r = (h >> 8) % total
-        for w, n in weighted:
-            if r < w:
-                first = n
-                break
-            r -= w
+    steady = [(w, n) for w, n in names if w > 0 and not n.startswith(WIND_PREFIXES)]
+    windy = [n for w, n in names if w > 0 and n.startswith(WIND_PREFIXES)]
+    first = _weighted_pick(steady, h >> 8)
+    if windy and (h >> 40) & 1:
+        first = windy[(h >> 41) % len(windy)]
     rest = [n for _, n in sorted(names, key=lambda wn: -wn[0]) if n != first]
     return ([first] if first else []) + rest
 

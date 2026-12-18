@@ -149,3 +149,34 @@ def test_a_twin_town_next_to_the_start_is_part_of_the_start():
     twin = PlaceIndex(PLACES + [("Twinton", *at(0, 4), 40000)])   # 4 km east
     f = route_facts(route([(0, 0), (0, 5), (2, 5), (2, 0), (0, 0)], km=14), twin)
     assert f.anchor == "Startville" and f.anchor_is_start
+
+
+def test_wind_only_changes_the_name_to_a_wind_story():
+    for pts in ([(0, 0), (18, 0), (10, 12), (0, 0)], [(0, 0), (18, 0), (0, 0)],
+                [(0, 0), (18, 0), (12, -6), (0, 0)], [(0, 0), (10, 12), (0, 0)]):
+        calm = name_routes([route(pts)], INDEX)[0]
+        windy = name_routes([route(pts, out=12, back=-9)], INDEX)[0]
+        assert windy == calm or windy.startswith(naming.WIND_PREFIXES), (calm, windy)
+
+
+def test_gpx_and_tcx_names_survive_ampersands_and_accents(tmp_path):
+    import datetime as dt
+    import xml.etree.ElementTree as ET
+    from windroute import cues, render
+    name, co = "Alpha Out & Back – Łódź", line((0, 0), (2, 0))
+    gpx = tmp_path / "r.gpx"
+    render.write_gpx(co, str(gpx), name=name)
+    assert ET.parse(gpx).getroot().find(".//{*}name").text == name
+    tcx = cues.tcx_bytes(co, None, [], name=name, start=dt.datetime(2026, 1, 1),
+                         speed_kmh=25)
+    ET.fromstring(tcx)                          # well-formed (TCX names are cut to 15)
+
+
+def test_an_out_and_back_is_never_called_a_loop():
+    lindex = PlaceIndex([("Startville", *at(0, 0), 20000), ("Lima", *at(18, 0), 900),
+                         ("Carver", *at(0, 18), 900)])
+    names = name_routes([route([(0, 0), (18, 0), (0, 0)], shape="out-and-back")] * 6
+                        + [route([(0, 0), (0, 18), (0, 0)], shape="out-and-back")] * 6,
+                        lindex)
+    for n in names:
+        assert not any(w in n.split() for w in naming.LOOP_WORDS), n
