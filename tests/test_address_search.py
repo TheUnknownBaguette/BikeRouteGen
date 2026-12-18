@@ -142,9 +142,9 @@ def test_street_in_two_towns_offers_both(monkeypatch):
 
 
 # ------------------------------------------------- Census with the typed text (no Photon)
-DIAMOND = {"result": {"addressMatches": [{
-    "matchedAddress": "7 DIAMOND POINT LN, NEW BUFFALO, MI, 49117",
-    "coordinates": {"x": -86.75, "y": 41.79}}]}}
+HARBOR = {"result": {"addressMatches": [{
+    "matchedAddress": "12 HARBOR POINT LN, LAKESIDE, MI, 49116",
+    "coordinates": {"x": -86.52, "y": 42.40}}]}}
 
 
 def _census_by_line(monkeypatch, answers, state="MI"):
@@ -162,44 +162,95 @@ def _census_by_line(monkeypatch, answers, state="MI"):
 
 
 def test_direct_census_with_town_typed(monkeypatch):
-    asked = _census_by_line(monkeypatch, {"7 diamond point lane new buffalo mi": DIAMOND})
-    out = geocode._census_direct("7 diamond point lane new buffalo mi", (41.8, -86.7))
-    assert asked == ["7 diamond point lane new buffalo mi"]          # no state lookup
-    assert out == [{"label": "7 Diamond Point Ln, New Buffalo, MI, United States",
-                    "lat": 41.79, "lng": -86.75}]
+    asked = _census_by_line(monkeypatch, {"12 harbor point lane lakeside mi": HARBOR})
+    out = geocode._census_direct("12 harbor point lane lakeside mi", (42.4, -86.5))
+    assert asked == ["12 harbor point lane lakeside mi"]          # no state lookup
+    assert out == [{"label": "12 Harbor Point Ln, Lakeside, MI, United States",
+                    "lat": 42.40, "lng": -86.52}]
 
 
 def test_direct_census_adds_the_maps_state_when_no_town_typed(monkeypatch):
-    asked = _census_by_line(monkeypatch, {"7 Diamond Point Lane, MI": DIAMOND})
-    out = geocode._census_direct("7 Diamond Point Lane", (41.8, -86.7))
-    geocode._census_direct("7 Diamond Point Lane", (41.8, -86.7))     # state now cached
-    assert asked == ["7 Diamond Point Lane", ("state", 41.8, -86.7),
-                     "7 Diamond Point Lane, MI",
-                     "7 Diamond Point Lane", "7 Diamond Point Lane, MI"]
-    assert out[0]["label"].startswith("7 Diamond Point Ln, New Buffalo")
+    asked = _census_by_line(monkeypatch, {"12 Harbor Point Lane, MI": HARBOR})
+    out = geocode._census_direct("12 Harbor Point Lane", (42.4, -86.5))
+    geocode._census_direct("12 Harbor Point Lane", (42.4, -86.5))     # state now cached
+    assert asked == ["12 Harbor Point Lane", ("state", 42.4, -86.5),
+                     "12 Harbor Point Lane, MI",
+                     "12 Harbor Point Lane", "12 Harbor Point Lane, MI"]
+    assert out[0]["label"].startswith("12 Harbor Point Ln, Lakeside")
 
 
 def test_suggest_works_when_photon_is_down(monkeypatch):
     monkeypatch.setattr(geocode, "_suggest_photon", lambda q, c, bias=None: [])
-    _census_by_line(monkeypatch, {"7 diamond point lane new buffalo mi": DIAMOND})
+    _census_by_line(monkeypatch, {"12 harbor point lane lakeside mi": HARBOR})
     geocode._SUGGEST_CACHE.clear()
-    out = geocode.suggest_places("7 diamond point lane new buffalo mi")
-    assert [o["label"] for o in out] == ["7 Diamond Point Ln, New Buffalo, MI, United States"]
+    out = geocode.suggest_places("12 harbor point lane lakeside mi")
+    assert [o["label"] for o in out] == ["12 Harbor Point Ln, Lakeside, MI, United States"]
 
 
 def test_closest_street_name_wins():
-    assert geocode._street_coverage("7 diamond point lane", "Diamond Point Lane") == 2
-    assert geocode._street_coverage("7 diamond point lane", "Diamond Lane") == 1
+    assert geocode._street_coverage("12 harbor point lane", "Harbor Point Lane") == 2
+    assert geocode._street_coverage("12 harbor point lane", "Harbor Lane") == 1
     assert geocode._nice_case("1004 W CLARK ST") == "1004 W Clark St"
     assert geocode._nice_case("12 2ND AVE NE") == "12 2nd Ave NE"
 
 
 def test_near_miss_street_is_not_looked_up(monkeypatch):
-    point = {"label": "Diamond Point Lane, New Buffalo, Michigan, United States",
-             "lat": 41.79, "lng": -86.75, "_street": "Diamond Point Lane",
-             "_city": "New Buffalo", "_state": "Michigan", "_cc": "US"}
-    lane = dict(point, _street="Diamond Lane", _city="New Buffalo Township",
-                label="Diamond Lane, New Buffalo Township, Michigan, United States")
-    sent = _setup(monkeypatch, [point, lane], census=DIAMOND)
-    geocode.suggest_places("7 diamond point lane new buffalo mi")
-    assert sent == ["7 Diamond Point Lane, New Buffalo, Michigan"]
+    point = {"label": "Harbor Point Lane, Lakeside, Michigan, United States",
+             "lat": 42.40, "lng": -86.52, "_street": "Harbor Point Lane",
+             "_city": "Lakeside", "_state": "Michigan", "_cc": "US"}
+    lane = dict(point, _street="Harbor Lane", _city="Lakeside Township",
+                label="Harbor Lane, Lakeside Township, Michigan, United States")
+    sent = _setup(monkeypatch, [point, lane], census=HARBOR)
+    geocode.suggest_places("12 harbor point lane lakeside mi")
+    assert sent == ["12 Harbor Point Lane, Lakeside, Michigan"]
+
+
+def test_every_typed_street_word_must_match():
+    # "12 harbor po" is Harbor Point (half-typed), not Harbor Pass
+    assert geocode.same_street("12 harbor po", "Harbor Point Lane")
+    assert not geocode.same_street("12 harbor po", "12 Harbor Pass, Portland")
+    # abbreviations, the suffix left off, a town after the street
+    assert geocode.same_street("1004 W Clark St Urbana", "West Clark Street")
+    assert geocode.same_street("1004 W Clark Urbana", "West Clark Street")
+    assert geocode.same_street("18901 S La Grange Rd, Mokena", "South La Grange Road")
+    assert not geocode.same_street("1004 W Clark St", "1004 West Main Street")
+
+
+def test_street_hint_from_the_browser_gets_the_census_address(monkeypatch):
+    # Photon (asked by the server) only knows streets elsewhere; the browser found the
+    # right street near the map and passes it along
+    far = {"label": "Harbor Point Lane, Denton, Texas, United States", "lat": 33.2,
+           "lng": -97.1, "_street": "Harbor Point Lane", "_city": "Denton",
+           "_state": "Texas", "_cc": "US"}
+    sent = _setup(monkeypatch, [far], census={"result": {"addressMatches": [{
+        "matchedAddress": "12 HARBOR POINT LN, LAKESIDE, MI, 49116",
+        "coordinates": {"x": -86.511, "y": 42.402}}]}})
+    out = geocode.suggest_places("12 harbor poi", street={
+        "street": "Harbor Point Lane", "city": "Lakeside", "state": "Michigan", "cc": "US"})
+    assert sent[0] == "12 Harbor Point Lane, Lakeside, Michigan"
+    assert out[0]["label"].startswith("12 Harbor Point Lane, Lakeside")
+    assert all(not k.startswith("_") for it in out for k in it)
+
+
+def test_suggest_route_passes_the_street_hint():
+    import webapp
+    seen = {}
+    orig = webapp.engine.suggest_places
+    webapp.engine.suggest_places = lambda q, count=6, near=None, street=None: seen.update(
+        street=street) or []
+    try:
+        webapp.app.test_client().get(
+            "/suggest?q=12+harbor+po&street=Harbor+Point+Lane&city=Lakeside&state=Michigan&cc=US")
+        assert seen["street"] == {"street": "Harbor Point Lane", "city": "Lakeside",
+                                  "state": "Michigan", "cc": "US"}
+        webapp.app.test_client().get("/suggest?q=12+harbor+po")
+        assert seen["street"] is None
+    finally:
+        webapp.engine.suggest_places = orig
+
+
+def test_csp_lets_the_page_ask_photon():
+    import webapp
+    csp = webapp.app.test_client().get("/").headers["Content-Security-Policy"]
+    assert "connect-src 'self' https://photon.komoot.io" in csp
+    assert "default-src 'self'" in csp

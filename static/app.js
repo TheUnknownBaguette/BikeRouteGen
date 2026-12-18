@@ -158,9 +158,19 @@ function wrPicked(lat, lng, label) {
     var l = norm(label);
     return toks.every(function (t) { return wordAt(l, t) !== -1; });
   }
-  function bias() {
+  // Where the rider is looking: the map once zoomed in to region level; on a fresh
+  // page (map on the whole country) the last start they picked, else the map.
+  function area() {
     var c = window.wrMapCenter && window.wrMapCenter();
-    return c ? c.lat.toFixed(1) + ',' + c.lng.toFixed(1) : '';
+    var z = window.wrMapZoom && window.wrMapZoom();
+    if (c && z >= 8) return { lat: c.lat, lng: c.lng, local: true };
+    var r = loadRecent()[0];
+    if (r && isFinite(r.lat) && isFinite(r.lng)) return { lat: +r.lat, lng: +r.lng, local: true };
+    return c ? { lat: c.lat, lng: c.lng, local: false } : null;
+  }
+  function bias() {
+    var a = area();
+    return a ? a.lat.toFixed(1) + ',' + a.lng.toFixed(1) : '';
   }
   // The best cached answer for q: the longest earlier query that q starts with,
   // narrowed to labels that still contain every word typed.
@@ -246,26 +256,178 @@ function wrPicked(lat, lng, label) {
     render('');
   }
 
+  // Suggestions come from two places at once, shown as soon as either answers:
+  //  - Photon, asked straight from the browser (it allows that, and the public
+  //    server refuses our host, so this is what makes type-ahead work at all);
+  //  - our /suggest, which adds US house numbers OpenStreetMap lacks (Census).
+  var PHOTON = 'https://photon.komoot.io/api';
+  var DIRS = /^(n|s|e|w|ne|nw|se|sw|north|south|east|west|northeast|northwest|southeast|southwest)$/;
+  function photonLabel(p) {
+    var primary = p.street ? (p.housenumber ? p.housenumber + ' ' + p.street : p.street) : p.name;
+    var parts = [primary, p.city || p.town || p.village || p.district || p.county,
+                 p.state, p.country || p.countrycode], out = [];
+    parts.forEach(function (x) {
+      if (x && (!out.length || out[out.length - 1].toLowerCase() !== String(x).toLowerCase())) out.push(x);
+    });
+    return out.join(', ');
+  }
+  function fromPhoton(data) {
+    var seen = {}, out = [];
+    ((data && data.features) || []).forEach(function (f) {
+      var c = f.geometry && f.geometry.coordinates, label = photonLabel(f.properties || {});
+      if (!c || !label || seen[label.toLowerCase()]) return;
+      seen[label.toLowerCase()] = 1;
+      var p = f.properties || {};
+      out.push({ label: label, lat: c[1], lng: c[0],
+                 street: p.street || p.name, city: p.city || p.town || p.village,
+                 state: p.state, cc: (p.countrycode || '').toUpperCase(),
+                 bare: !p.housenumber && !!(p.street || p.osm_key === 'highway') });
+    });
+    return out;
+  }
+  // "12 harbor point ln" -> {num: '7', core: 'harbor'} (the house number and the
+  // street's name word), or null when the text doesn't start with a house number.
+  function addressParts(q) {
+    var m = /^\s*(\d+[a-z]?)\s+(.*)$/i.exec(q);
+    if (!m) return null;
+    var words = norm(m[2]).split(/[^a-z0-9]+/).filter(function (w) { return w && !DIRS.test(w); });
+    return { num: m[1].toLowerCase(), core: words[0] || '' };
+  }
+  // Street words, as geocode.same_street reads them: no house number or directions,
+  // St/Ln/Ave... spelled out.
+  var ABBR = { st: 'street', ave: 'avenue', av: 'avenue', rd: 'road', ln: 'lane', dr: 'drive',
+               ct: 'court', blvd: 'boulevard', pl: 'place', cir: 'circle', ter: 'terrace',
+               pkwy: 'parkway', hwy: 'highway', trl: 'trail' };
+  var SUFFIX = /^(street|avenue|road|lane|drive|court|boulevard|way|place|circle|terrace|parkway|highway|trail)$/;
+  function streetWords(text, dropNum) {
+    var w = norm(text).split(/[^a-z0-9]+/).filter(Boolean);
+    if (dropNum && w.length && /^\d+[a-z]?$/.test(w[0])) w = w.slice(1);
+    return w.filter(function (x) { return !DIRS.test(x); }).map(function (x) { return ABBR[x] || x; });
+  }
+  // the typed street words match the label's street, in order (see same_street)
+  function sameStreet(q, label) {
+    var typed = streetWords(q, true), street = streetWords(label.split(',')[0], true), i = 0;
+    if (!typed.length) return true;
+    for (var k = 0; k < typed.length; k++) {
+      if (i === street.length) break;
+      if (street[i].indexOf(typed[k]) === 0) { i++; continue; }
+      if (i && street.slice(i).every(function (x) { return SUFFIX.test(x); })) break;
+      return false;
+    }
+    return i > 0;
+  }
+  // the suggestion IS the address typed: same house number, on the typed street
+  function isExact(it, q) {
+    var a = addressParts(q);
+    if (!a || !a.core) return false;
+    var lead = /^\s*(\d+[a-z]?)\s/i.exec(it.label);
+    return !!lead && lead[1].toLowerCase() === a.num && sameStreet(q, it.label);
+  }
+  function near(a, b) { return Math.abs(a.lat - b.lat) < 0.0004 && Math.abs(a.lng - b.lng) < 0.0005; }
+  // exact addresses first (either source), then the rest, without repeats
+  function merge(q, lists) {
+    var all = [].concat.apply([], lists), out = [];
+    function rank(it) { return isExact(it, q) ? (where(it, q) ? 0 : 1) : 2; }
+    all.sort(function (a, b) { return rank(a) - rank(b); });
+    all.forEach(function (it) {
+      if (out.some(function (o) {
+        return o.label.toLowerCase() === it.label.toLowerCase() || (near(o, it) && isExact(o, q) === isExact(it, q));
+      })) return;
+      out.push(it);
+    });
+    return out.slice(0, 7);
+  }
+  // A match is "the one" only where the rider is looking (area(): the zoomed-in
+  // map or their last start), or in a town they typed. Otherwise "12 harbor point" with the
+  // map on the whole country would pre-pick a stranger's house in Oklahoma.
+  function where(it, q) {
+    var c = area();
+    if (c && c.local && Math.abs(c.lat - it.lat) < 0.7 &&
+        Math.abs(c.lng - it.lng) < 0.7 / Math.max(0.2, Math.cos(c.lat * Math.PI / 180))) return true;
+    var town = (it.label.split(',')[1] || '').trim(), typed = tokens(q);
+    var words = tokens(town);
+    return words.length > 0 && words.every(function (w) { return typed.indexOf(w) !== -1; });
+  }
+  function show(q, data) {
+    items = data; showingRecent = false;
+    // the top suggestion is the address typed, where the rider is looking:
+    // highlight it, so Enter takes it
+    // - but only when it's the one such match ("1004 w cla" is Clark or Clay)
+    var hits = data.filter(function (it) { return isExact(it, q) && where(it, q); });
+    sel = hits.length === 1 && hits[0] === data[0] ? 0 : -1;
+    render(q);
+    addressHint(q, data);
+  }
+
+  // the area the rider is looking at as a Photon bbox (minLon,minLat,maxLon,maxLat),
+  // or '' when there's none yet
+  function viewBox() {
+    var c = area();
+    if (!c || !c.local) return '';
+    var dlat = 0.6, dlng = 0.6 / Math.max(0.2, Math.cos(c.lat * Math.PI / 180));
+    return [c.lng - dlng, c.lat - dlat, c.lng + dlng, c.lat + dlat]
+      .map(function (v) { return v.toFixed(3); }).join(',');
+  }
+  function clean(list) {                // drop the fields only lookups use
+    return list.map(function (it) { return { label: it.label, lat: it.lat, lng: it.lng }; });
+  }
+
   function lookup(q) {
     if (ctrl) ctrl.abort();
     ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var b = bias(), key = norm(q) + '|' + b;
-    var url = '/suggest?q=' + encodeURIComponent(q) +
-      (b ? '&lat=' + b.split(',')[0] + '&lng=' + b.split(',')[1] : '');
+    var opts = ctrl ? { signal: ctrl.signal } : undefined;
+    var b = bias(), key = norm(q) + '|' + b, box = viewBox(), addr = addressParts(q);
+    var qs = b ? '&lat=' + b.split(',')[0] + '&lng=' + b.split(',')[1] : '';
+    // what to look for near the map: the street part of an address ("12 harbor po" ->
+    // "harbor po"; the leading number throws Photon off), else the text itself
+    var localQ = addr ? q.replace(/^\s*\d+[a-z]?\s+/i, '') : q;
+    var got = { local: null, photon: null, server: null, census: null };
+    var pending = 2 + (box && localQ.length >= 3 ? 1 : 0);
     spin.hidden = false;
-    fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+    function arrive(which, data) {
+      got[which] = Array.isArray(data) ? data : [];
+      pending--;
+      // an address whose house number OSM lacks: hand the nearby street we found to
+      // the server, which asks the US Census for that exact number on it
+      if (which === 'local' && addr && addr.core) {
+        var st = got.local.filter(function (it) {
+          return it.bare && it.cc === 'US' && it.state && sameStreet(q, it.street || '');
+        })[0];
+        if (st && !(got.server || []).some(function (it) { return isExact(it, q); })) {
+          pending++;
+          fetch('/suggest?q=' + encodeURIComponent(q) + qs +
+                '&street=' + encodeURIComponent(st.street) + '&city=' + encodeURIComponent(st.city || '') +
+                '&state=' + encodeURIComponent(st.state) + '&cc=US', opts)
+            .then(function (r) { return r.ok ? r.json() : []; })
+            .then(function (d) {             // only the exact address; the rest repeats
+              arrive('census', (Array.isArray(d) ? d : []).filter(function (it) { return isExact(it, q); }));
+            })
+            .catch(failed('census'));
+        }
+      }
+      var merged = clean(merge(q, [got.census || [], got.local || [], got.server || [],
+                                   got.photon || []]));
+      if (!pending) cache[key] = merged;
+      if (q !== lastQ) return;                         // a newer keystroke owns the list
+      if (!pending) spin.hidden = true;
+      if (!merged.length && (pending || items.length)) return;   // keep the narrowed list
+      show(q, merged);
+    }
+    function failed(which) {
+      return function (e) { if (!e || e.name !== 'AbortError') arrive(which, []); };
+    }
+    function photon(text, extra, which) {
+      fetch(PHOTON + '?q=' + encodeURIComponent(text) + '&limit=6&lang=en' + extra, opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { arrive(which, fromPhoton(d)); })
+        .catch(failed(which));
+    }
+    photon(q, b ? '&lat=' + b.split(',')[0] + '&lon=' + b.split(',')[1] : '', 'photon');
+    if (box && localQ.length >= 3) photon(localQ, '&bbox=' + box, 'local');
+    fetch('/suggest?q=' + encodeURIComponent(q) + qs, opts)
       .then(function (r) { return r.ok ? r.json() : []; })
-      .then(function (data) {
-        data = Array.isArray(data) ? data : [];
-        cache[key] = data;
-        if (q !== lastQ) return;                       // a newer keystroke owns the list
-        spin.hidden = true;
-        if (!data.length && items.length) return;      // keep the narrowed list
-        items = data; sel = -1; showingRecent = false;
-        render(q);
-        addressHint(q, data);
-      })
-      .catch(function (e) { if (!e || e.name !== 'AbortError') spin.hidden = true; });
+      .then(function (d) { arrive('server', d); })
+      .catch(failed('server'));
   }
 
   input.addEventListener('input', function () {
@@ -285,7 +447,7 @@ function wrPicked(lat, lng, label) {
     }
     if (showingRecent) close();                       // typing replaces the recents
     var cached = fromCache(q);                        // instant: narrow what we have
-    if (cached && cached.length) { items = cached; sel = -1; showingRecent = false; render(q); }
+    if (cached && cached.length) show(q, cached);
     if (cache[norm(q) + '|' + bias()]) { spin.hidden = true; return; }   // exact hit: done
     timer = setTimeout(function () { lookup(q); }, DEBOUNCE_MS);
   });

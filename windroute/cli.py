@@ -751,7 +751,7 @@ def _print_clusters(clusters):
 
 
 def _parse_latlng(s: str):
-    """'41.79,-86.74' -> (41.79, -86.74)."""
+    """'40.11,-88.24' -> (40.11, -88.24)."""
     parts = s.replace(" ", "").split(",")
     if len(parts) != 2:
         raise ValueError(f"Bad --point {s!r}; expected 'lat,lng'.")

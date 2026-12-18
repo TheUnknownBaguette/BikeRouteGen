@@ -295,11 +295,11 @@ busy — and it's applied on top of the surface data on every future plan.
 
 ```powershell
 # Mark a road you routed by its endpoints as unpaved and quiet
-python -m windroute.cli mark --between "New Buffalo, MI" --to "Three Oaks, MI" --surface unpaved --traffic quiet
+python -m windroute.cli mark --between "Mahomet, IL" --to "Fisher, IL" --surface unpaved --traffic quiet
 
 # Mark from a recorded ride, or from points you trace
 python -m windroute.cli mark --gpx "ride.gpx" --surface unpaved
-python -m windroute.cli mark --point "41.79,-86.74" --point "41.80,-86.75" --traffic busy
+python -m windroute.cli mark --point "40.11,-88.24" --point "40.12,-88.25" --traffic busy
 
 python -m windroute.cli corrections        # list what's on file
 python -m windroute.cli forget 2           # delete by number or label

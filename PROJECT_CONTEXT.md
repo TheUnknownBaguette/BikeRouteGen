@@ -474,9 +474,26 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   needs no Photon: `geocode._census_direct` asks Census with the typed text, and if
   no town was typed, again with the map's state (`_state_at`, Census coordinates ->
   state, cached per 0.1 deg cell). Street candidates are ranked by `_street_coverage`
-  so "Diamond Lane" no longer rides along with "Diamond Point Lane". Outside the US
+  so "Harbor Lane" no longer rides along with "Harbor Point Lane". Outside the US
   with Photon down, only town names work: a keyed autocomplete (Geoapify / LocationIQ
   free tier) would be the next step if that matters.
+  **Type-ahead from the browser (2026-12-17, local commit):** the page now asks Photon
+  itself (Photon sends `Access-Control-Allow-Origin: *`; CSP gained
+  `connect-src 'self' https://photon.komoot.io`; the About page says so), in parallel
+  with `/suggest`, and shows whichever answers first. Photon's lat/lon bias is too weak
+  for half-typed addresses ("12 harbor po" -> Hong Kong, England...), and the leading
+  house number derails it, so a second Photon call asks for the street part alone inside
+  the rider's area (`bbox`): the map once zoomed to >= 8, else (fresh page, map on
+  the whole country) the last picked start from localStorage (`area()`). A US street found that way is handed to
+  `/suggest?...&street=&city=&state=&cc=` so Census can try that exact number on it
+  (`suggest_places(street=)`); only the exact hit is kept from that call. **Auto-pick:**
+  the top suggestion is highlighted (Enter takes it) when it has the typed house
+  number on the typed street, is in that area (or in a town that was typed), and is
+  the only such match ("1004 w cla" = Clark or Clay -> nothing highlighted).
+  `same_street` now needs every typed street word to match in order (last may be
+  half-typed; St/Ln/Ave = Street/Lane/Avenue; suffix optional; town words after the
+  street ignored), so "12 harbor po" no longer matches "12 Harbor Pass". app.js mirrors
+  it (`sameStreet`). Tests: `tests/test_address_search.py`.
 - **Spur trimming** (Oct 2026, GAME_PLAN item 5): `routing._trim_spurs` cuts "ride in and
   straight back out" stretches from every built route except out-and-back (whose return
   is one deliberate retrace). It pairs points at EQUAL DISTANCE before/after a fold (not

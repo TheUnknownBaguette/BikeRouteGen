@@ -178,6 +178,9 @@ def _security_headers(resp):
         "img-src 'self' data: https://tile.openstreetmap.org "
         "https://*.tile-cyclosm.openstreetmap.fr https://*.tile.opentopomap.org; "
         "style-src 'self' 'unsafe-inline'; "
+        # address suggestions ask Photon straight from the browser (it refuses
+        # requests from this server's host)
+        "connect-src 'self' https://photon.komoot.io; "
         "script-src 'self'; base-uri 'none'; form-action 'self'; "
         f"frame-ancestors {framers}"
     )
@@ -266,7 +269,11 @@ def suggest():
             near = None
     except (KeyError, ValueError):
         pass
-    items = engine.suggest_places(request.args.get("q", "")[:80], count=6, near=near)
+    street = None                              # a street the browser found near the map
+    if request.args.get("street"):
+        street = {k: request.args.get(k, "") for k in ("street", "city", "state", "cc")}
+    items = engine.suggest_places(request.args.get("q", "")[:80], count=6, near=near,
+                                  street=street)
     resp = jsonify(items)
     # Retyping = instant. An empty answer isn't kept: it may be a passing outage, and
     # the browser would otherwise show "nothing found" for that text for 10 minutes.

@@ -67,15 +67,40 @@ def street_core(place: str):
     return None
 
 
+_ABBREV = {"st": "street", "ave": "avenue", "av": "avenue", "rd": "road", "ln": "lane",
+           "dr": "drive", "ct": "court", "blvd": "boulevard", "pl": "place",
+           "cir": "circle", "ter": "terrace", "pkwy": "parkway", "hwy": "highway",
+           "trl": "trail"}
+
+
+def _street_words(text: str, drop_number: bool):
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    if drop_number and words and re.fullmatch(r"\d+[a-z]?", words[0]):
+        words = words[1:]
+    return [_ABBREV.get(w, w) for w in words if w not in _DIRECTIONS]
+
+
 def same_street(place: str, label: str):
-    """True when `label`'s street plausibly is the one typed in `place` (its name
-    word starts one of the label's first-part words), so "1004 W Clark St" doesn't
-    accept "1004 West Main Street"."""
-    core = street_core(place)
-    if not core:
+    """True when `label`'s street plausibly is the one typed in `place`: the typed
+    words after the house number match the label's street words in order (the last
+    may be half-typed; St/Ln/Ave... count as Street/Lane/Avenue; leaving the suffix
+    off is fine; words past the street - a town - are ignored). So "1004 W Clark St"
+    doesn't accept "1004 West Main Street", nor "12 harbor po" "12 Harbor Pass"."""
+    typed = _street_words(place, drop_number=bool(house_number(place)))
+    street = _street_words((label or "").split(",", 1)[0], drop_number=True)
+    if not typed:
         return True
-    first = (label or "").split(",", 1)[0].lower()
-    return any(w.startswith(core) for w in re.findall(r"[a-z0-9]+", first))
+    i = 0
+    for t in typed:
+        if i == len(street):
+            break                                  # past the street: town, state, ZIP
+        if street[i].startswith(t):
+            i += 1
+            continue
+        if i and all(w in _SUFFIXES for w in street[i:]):
+            break                                  # suffix left off, then the town
+        return False
+    return i > 0
 
 
 _SUFFIXES = {"st", "street", "ave", "av", "avenue", "rd", "road", "ln", "lane", "dr",
@@ -86,8 +111,8 @@ _SUFFIXES = {"st", "street", "ave", "av", "avenue", "rd", "road", "ln", "lane", 
 
 def _street_coverage(place: str, street: str):
     """How many of `street`'s name words (not directions or suffixes like Lane)
-    appear in the typed `place`; ranks "Diamond Point Lane" above "Diamond Lane"
-    for "7 diamond point lane"."""
+    appear in the typed `place`; ranks "Harbor Point Lane" above "Harbor Lane"
+    for "12 harbor point lane"."""
     typed = re.findall(r"[a-z0-9]+", (place or "").lower())
     names = [w for w in re.findall(r"[a-z0-9]+", (street or "").lower())
              if w not in _DIRECTIONS and w not in _SUFFIXES]
@@ -246,7 +271,7 @@ def _geocode_openmeteo(place: str):
     return top["latitude"], top["longitude"], label
 
 
-def suggest_places(query: str, count: int = 6, near=None):
+def suggest_places(query: str, count: int = 6, near=None, street=None):
     """Type-ahead suggestions for a partial query — street addresses AND towns.
 
     Backs the web form's location autocomplete. Primary source is Photon
@@ -255,6 +280,10 @@ def suggest_places(query: str, count: int = 6, near=None):
     forbids per-keystroke queries, or Open-Meteo, which only knows town centroids.
     Falls back to Open-Meteo town search if Photon is unavailable. Returns a list of
     ``{"label", "lat", "lng"}``; never raises (returns [] on any problem).
+
+    `street` = {"street", "city", "state", "cc"}: a street the browser already found
+    near the map (it asks Photon itself, since Photon refuses some servers). For a
+    house-number query it's the street the Census lookup tries first.
 
     `near` = (lat, lng) biases Photon toward that area (the map the rider is looking
     at), so "Mok" finds Mokena before Mokpo — the right place shows up in fewer
@@ -270,7 +299,13 @@ def suggest_places(query: str, count: int = 6, near=None):
             bias = (round(float(near[0]), 1), round(float(near[1]), 1))   # ~10 km cells
         except (TypeError, ValueError, IndexError):
             bias = None
-    key = (q.lower(), count, bias)
+    hint = None
+    if isinstance(street, dict) and street.get("street") and street.get("state"):
+        hint = {"label": "", "lat": 0.0, "lng": 0.0, "_street": str(street["street"])[:80],
+                "_city": (str(street.get("city") or "")[:60] or None),
+                "_state": str(street["state"])[:40], "_cc": str(street.get("cc") or "").upper()[:3]}
+    key = (q.lower(), count, bias,
+           tuple(sorted((k, v) for k, v in hint.items() if k.startswith("_"))) if hint else None)
     hit = _SUGGEST_CACHE.get(key)
     if hit is not None and time.time() - hit[0] < SUGGEST_TTL_S:
         return hit[1]
@@ -278,7 +313,8 @@ def suggest_places(query: str, count: int = 6, near=None):
     if house_number(q) and not any(exact_address(q, it["label"]) for it in items):
         # OSM is missing this house number: ask the Census geocoder for it on the
         # street Photon found, and put the exact address first.
-        found = _census_from_photon(q, items, bias) or _census_direct(q, bias)
+        found = (_census_from_photon(q, ([hint] if hint else []) + items, bias)
+                 or _census_direct(q, bias))
         seen = {it["label"].lower() for it in found}
         items = found + [it for it in items if it["label"].lower() not in seen]
     if not items and not house_number(q):     # a town search can't match an address

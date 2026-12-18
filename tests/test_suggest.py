@@ -52,7 +52,7 @@ def test_outage_is_not_cached():
 def test_suggest_endpoint_forwards_map_area():
     seen, saved = {}, webapp.engine.suggest_places
 
-    def fake(q, count=6, near=None):
+    def fake(q, count=6, near=None, street=None):
         seen.update(q=q, near=near)
         return [{"label": "Mokena, Illinois, US", "lat": 41.5, "lng": -87.9}]
     webapp.engine.suggest_places = fake
@@ -64,7 +64,7 @@ def test_suggest_endpoint_forwards_map_area():
         assert "max-age" in r.headers["Cache-Control"]
         client.get("/suggest?q=Mok&lat=999&lng=x")      # junk bias is ignored
         assert seen["near"] is None
-        webapp.engine.suggest_places = lambda q, count=6, near=None: []
+        webapp.engine.suggest_places = lambda q, count=6, near=None, street=None: []
         empty = client.get("/suggest?q=Nowhere")
         assert empty.headers["Cache-Control"] == "no-store"   # never cache "nothing"
     finally:
