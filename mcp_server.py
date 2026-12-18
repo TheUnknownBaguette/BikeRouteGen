@@ -172,7 +172,8 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
     wk = result.workout
     fit = c.workout_fit if wk is not None else None
     d = {
-        "option": i, "role": opt_card["role"], "headline": opt_card["headline"],
+        "option": i, "name": opt_card.get("name") or opt_card["headline"],
+        "role": opt_card["role"], "headline": opt_card["headline"],
         "shape": c.shape,
         "distance_mi": round(c.distance_km / 1.609344, 1),
         "distance_km": round(c.distance_km, 1),

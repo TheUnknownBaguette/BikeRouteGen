@@ -66,13 +66,13 @@ async def on_message(msg):
         best = result.options[0]
         wind = result.wind
 
-        alts = " · ".join(f"{o.headline} ({o.candidate.distance_km / 1.609344:.0f} mi)"
+        alts = " · ".join(f"{o.name or o.headline} ({o.candidate.distance_km / 1.609344:.0f} mi)"
                           for o in result.options[1:])
         await msg.channel.send(
             content=(f"**{result.location_label}** | wind "
                      f"{engine.compass_label(wind.direction_from_deg)} "
                      f"{wind.speed_mph:.0f} mph\n"
-                     f"**{best.headline}:** {'; '.join(best.reasons)}\n"
+                     f"**{best.name or best.headline}:** {'; '.join(best.reasons)}\n"
                      f"Alternatives: {alts}"),
             files=[discord.File(png), discord.File(gpx)],
         )

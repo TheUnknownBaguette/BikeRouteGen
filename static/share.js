@@ -156,9 +156,10 @@
     if (c.unrideable_pct > 0) s += stat("bad", Math.round(c.unrideable_pct) + "% unrideable");
     var why = (c.reasons || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
     return '<div class="rcard' + (r.pick ? "" : " compact") + '" role="button" tabindex="0" data-route="' + r.id +
-      '" style="--c: ' + esc(r.color) + '" aria-label="' + esc(c.headline || r.title) + '">' +
-      '<div class="top">' + (c.role === "recommended" ? '<span class="badge rec">Top pick</span>' : "") +
-      '<span class="name">' + esc(c.headline || r.title) + "</span>" +
+      '" style="--c: ' + esc(r.color) + '" aria-label="' + esc(c.name || r.title || c.headline) + '">' +
+      '<div class="top"><span class="name">' + esc(c.name || r.title || c.headline) + "</span>" +
+      (c.role === "recommended" ? '<span class="badge rec">Top pick</span>'
+        : c.role !== "candidate" && c.name && c.headline ? '<span class="badge">' + esc(c.headline) + "</span>" : "") +
       (c.rank ? '<span class="rank">#' + esc(c.rank) + "</span>" : "") + "</div>" +
       '<div class="windline">' + esc(c.wind_line) + "</div>" +
       '<div class="stats">' + s + "</div>" + (why ? '<ul class="why">' + why + "</ul>" : "") +
@@ -222,7 +223,9 @@
     btn.disabled = true;
     encode(st.payload, st.selected).then(function (code) {
       var url = location.origin + "/share#" + code;
-      var title = "windroute — " + ((st.payload.plan || {}).label || "routes");
+      var picked = (st.payload.routes || []).filter(function (r) { return r.id === st.selected; })[0];
+      var title = (picked && picked.title ? picked.title + " — " : "") + "windroute — " +
+        ((st.payload.plan || {}).label || "routes");
       var touch = window.matchMedia("(pointer: coarse)").matches;
       if (touch && navigator.share) return navigator.share({ title: title, url: url }).catch(function () {});
       return navigator.clipboard.writeText(url).then(function () {

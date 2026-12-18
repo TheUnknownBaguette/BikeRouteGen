@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 from dateutil import parser as dateparser
 
-from . import engine, exposure, surface, zones, regions, learn
+from . import engine, exposure, surface, zones, regions, learn, naming
 from . import workout as workout_mod
 from .club import OWN_START
 from .corrections import CorrectionCache
@@ -135,6 +135,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
 
     notes: list = []
     sw = _Stopwatch()
+    naming.preload()                           # load the place list while we fetch
     lat, lng, label = engine.geocode(location, near=near)
     club_center = None                        # club plan from the rider's own address:
     if own:                                   # club roads only count in town
@@ -364,6 +365,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     else:
         options = engine.select_route_options(ranked, wind, ride_type, target_km,
                                               n_alternatives=n_alternatives)
+    naming.name_plan(options, ranked)          # every shown route gets a unique name
+    sw.lap("names")
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
                       ranked=ranked, options=options, notes=notes, surface_mode=mode,
                       region=region, data_confidence=data_confidence,

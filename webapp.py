@@ -525,9 +525,10 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
     for i, c in enumerate(order):
         opt = option_of.get(id(c))
         role = opt.role if opt else "candidate"
-        headline = opt.headline if opt else (c.label or c.shape.capitalize())
-        if opt and c.label and opt.role != "recommended":
-            headline = f"{headline}: {c.label}"           # e.g. "Club route: Homer Lake"
+        # The route's name is its title ("Philo–Tolono Loop"; a club route keeps its
+        # own); the option's headline ("Quieter roads") becomes a small tag.
+        headline = opt.headline if opt else c.shape.capitalize()
+        name = c.name or c.label or headline
         colors = (club.route_colors if club is not None and club.route_colors
                   else ROUTE_COLORS)
         other = (club.candidate_color if club is not None and club.candidate_color
@@ -535,7 +536,7 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         color = colors[i] if opt and i < len(colors) else other
         base = OUT_DIR / f"{token}-{i}"
         dist_num = f"{c.distance_km * per_unit:.1f}"
-        title = f"{dist_num} {unit} {ride_type} {c.shape} - {headline}"
+        title = f"{name} - {dist_num} {unit} {ride_type} {c.shape}"
         fit = c.workout_fit if result.workout is not None else None
         render.write_gpx(c.coords, str(base.with_suffix(".gpx")), name=title,
                          waypoints=workout_waypoints(fit, result.workout))
@@ -549,7 +550,7 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         ride_time = engine.scoring._hhmm(c.ride_hours) if c.ride_hours else ""
         wind_line = engine.wind_summary(c) if wind.known else "no wind forecast"
         routes.append({
-            "id": i, "role": role, "headline": headline, "rank": rank_of.get(id(c), i + 1),
+            "id": i, "role": role, "name": name, "headline": headline, "rank": rank_of.get(id(c), i + 1),
             "color": color, "shape": c.shape, "dist": f"{dist_num} {unit}",
             "dist_num": dist_num, "climb": f"{c.ascent_m:.0f} m", "ride_time": ride_time,
             "verdict": engine.wind_verdict(c), "wind_score": c.wind_score,
@@ -566,8 +567,8 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
             "unrideable_pct": c.unrideable_frac * 100, "score": c.total_score,
             "club_pct": c.club_frac * 100 if club is not None else None,
             "gpx": f"{base.name}.gpx", "dlname": f"{dlnames[i]}.gpx",
-            "rw_name": f"{result.when:%b} {result.when.day} · {dist_num} {unit} "
-                       f"{c.shape} · {headline}",
+            "rw_name": f"{name} · {result.when:%b} {result.when.day} · "
+                       f"{dist_num} {unit} {c.shape}",
         })
         routes[-1]["rw_desc"] = "\n".join(x for x in [
             result.location_label,
@@ -579,7 +580,7 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         meta = [f"{dist_num} {unit}", ride_time, f"+{c.ascent_m:.0f} m", wind_line]
         card = routes[-1]
         map_routes.append({
-            "id": i, "color": color, "pick": role != "candidate", "title": headline,
+            "id": i, "color": color, "pick": role != "candidate", "title": name,
             "meta": " · ".join(x for x in meta if x),
             "coords": [[round(lat, 5), round(lng, 5)] for lat, lng in c.coords],
             "eles": [round(e) for e in c.eles] if c.eles else [],
@@ -629,7 +630,7 @@ CLUB_MORE_CANDIDATES = 5     # club pages: routes listed under "More candidates"
 ROUTE_COLORS = ["#2563eb", "#ea580c", "#0d9488", "#c026d3"]
 CANDIDATE_COLOR = "#7c3aed"
 # Card fields carried in the page payload (and so in share links).
-SHARED_CARD_FIELDS = ("role", "headline", "rank", "shape", "dist", "climb", "ride_time",
+SHARED_CARD_FIELDS = ("role", "name", "headline", "rank", "shape", "dist", "climb", "ride_time",
                       "verdict", "wind_score", "wind_line", "reasons", "gravel_pct",
                       "hwy_pct", "lane_pct", "unrideable_pct", "dlname", "turns",
                       "turns_per", "club_pct")

@@ -12,10 +12,11 @@
 
 {% macro route_card(r) -%}
   <div class="rcard{{ ' compact' if r.role == 'candidate' }}" role="button" tabindex="0"
-       data-route="{{ r.id }}" style="--c: {{ r.color }}" aria-label="{{ r.headline }}, {{ r.dist }}">
+       data-route="{{ r.id }}" style="--c: {{ r.color }}" aria-label="{{ r.name }}, {{ r.dist }}">
     <div class="top">
-      {% if r.role == 'recommended' %}<span class="badge rec">Top pick</span>{% endif %}
-      <span class="name">{{ r.headline }}</span>
+      <span class="name">{{ r.name }}</span>
+      {% if r.role == 'recommended' %}<span class="badge rec">Top pick</span>
+      {% elif r.role != 'candidate' %}<span class="badge">{{ r.headline }}</span>{% endif %}
       <span class="rank">#{{ r.rank }}</span>
     </div>
     <div class="windline">{{ r.wind_line }}</div>

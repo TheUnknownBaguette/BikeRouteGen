@@ -168,7 +168,8 @@ def plan(
             c = opt.candidate
             base = bases[i]
             meta = {
-                "title": f"{distance:g} {unit} {ride_type} {c.shape} - {opt.headline}",
+                "title": f"{opt.name or opt.headline} - {distance:g} {unit} "
+                         f"{ride_type} {c.shape}",
                 "location": label,
                 "when": wind.valid_time.replace("T", " "),
                 "ride_type": ride_type,
@@ -182,7 +183,8 @@ def plan(
             if creds and (to_rwgps == "all" or i == 0):
                 sent = "\n     " + _send_to_rwgps(creds, gpx, c, opt, when, unit,
                                                   label, wind)
-            blocks.append(f"{tag}  [bold]{opt.headline}[/]\n{reasons}\n"
+            blocks.append(f"{tag}  [bold]{opt.name or opt.headline}[/]"
+                          f" [dim]({opt.headline})[/]\n{reasons}\n"
                           f"     [dim]{png}  |  {gpx}[/]{sent}")
 
         if mode == "both" and "osm" in best.surface_by_source:
@@ -205,8 +207,8 @@ def plan(
 def _send_to_rwgps(creds, gpx_path, c, opt, when, unit, label, wind) -> str:
     """Upload one written GPX to Ride with GPS; returns a markup line for the panel."""
     per = 1.0 if unit == "km" else 1.0 / 1.609344
-    name = (f"{when:%b} {when.day} · {c.distance_km * per:.1f} {unit} "
-            f"{c.shape} · {opt.headline}")
+    name = (f"{opt.name or opt.headline} · {when:%b} {when.day} · "
+            f"{c.distance_km * per:.1f} {unit} {c.shape}")
     desc = "\n".join(x for x in [
         label, f"Planned for {when:%a %b} {when.day}, {when:%H:%M}",
         f"Wind: {engine.wind_summary(c)}" if wind.known else "",

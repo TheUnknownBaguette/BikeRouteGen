@@ -112,6 +112,7 @@ class Candidate:
     sharrow_frac: float = 0.0   # on a road with sharrows (shared-lane markings)
     turns: int = 0              # left/right turns on the cue sheet (set by `evaluate`)
     label: str = ""             # a name for the route (a club route's own name)
+    name: str = ""              # the route's display name (naming.py), set by the planner
     club_frac: float = 0.0      # club mode: share of the in-town riding on the club's own
                                 # roads (windroute/club.py); 0 outside club mode
     club_country_frac: float = 0.0  # club mode: share of the country riding on club roads
@@ -157,5 +158,6 @@ class RouteOption:
     """
     candidate: Candidate
     role: str = "alternative"   # "recommended" | "alternative"
-    headline: str = ""          # short label, e.g. "Quieter roads"
+    headline: str = ""          # short label, e.g. "Quieter roads" (shown as a tag)
+    name: str = ""              # the route's name, e.g. "Philo–Tolono Loop" (naming.py)
     reasons: list = field(default_factory=list)  # human-readable bullet points

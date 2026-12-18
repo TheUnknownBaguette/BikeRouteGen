@@ -35,6 +35,9 @@ discord = ["discord.py>=2.0,<3"]
 packages = ["windroute"]
 py-modules = ["webapp", "discord_bot", "mcp_server", "asgi"]
 
+[tool.setuptools.package-data]
+windroute = ["data/*.tsv.gz"]   # GeoNames places for route names (naming.py)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
