@@ -333,3 +333,28 @@ def test_country_weight():
     w = replace(engine.weights_for(None), w_club_country=0.2)
     engine.evaluate([on, off], wind, "road", 10.0, weights=w)
     assert on.total_score - off.total_score == pytest.approx(0.2)
+
+
+def test_club_results_show_the_picks_only(monkeypatch, tmp_path):
+    """Club pages list today's picks; the main site still lists every route."""
+    def fake_generate(lat, lng, target_km, ride_type, api_key, **kw):
+        out = []
+        for b in (0, 90, 180, 270):
+            co = _line((lat, lng), b, 8) + _line((lat, lng), b, 8)[-2::-1]
+            out.append(Candidate(coords=co, distance_km=16, ascent_m=0, paved_frac=1,
+                                 unpaved_frac=0, shape="loop"))
+        return out
+
+    monkeypatch.setattr(planner.engine, "generate_candidates", fake_generate)
+    monkeypatch.setattr(planner.engine, "get_wind",
+                        lambda *a, **k: Wind(180, 8, 10, "2026-10-19T08:00"))
+    monkeypatch.setattr(planner.engine, "select_route_options",
+                        lambda ranked, *a, **k: [engine.RouteOption(
+                            ranked[0], "recommended", "Best", [])])
+    monkeypatch.setattr(webapp, "OUT_DIR", tmp_path)
+    c = _test_club()
+    r = planner.plan_routes("ignored", 10, club=c, club_start="a", api_key="k",
+                            fast_roads=False, corrections=False, wind_exposure=False)
+    kw = dict(unit="mi", ride_type="road", pace=17, distance=10)
+    assert len(webapp.build_results(r, club=c, **kw)["routes"]) == 1
+    assert len(webapp.build_results(r, **kw)["routes"]) == 4

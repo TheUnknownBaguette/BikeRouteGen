@@ -36,7 +36,7 @@
     }
   ],
   "routes": "routes",
-  "club_road_weight": 0.5,
+  "club_road_weight": 0.8,
   "embed_on": [
     "https://illinicycling.org",
     "https://www.illinicycling.org",

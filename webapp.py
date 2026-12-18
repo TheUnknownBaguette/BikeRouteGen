@@ -504,9 +504,11 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
 
     # Every ranked candidate gets a card, a map line and a GPX: the recommended +
     # alternatives first (each with its headline), then the rest in rank order.
+    # Club mode shows the picks only: club riders want today's route, not a list.
     option_of = {id(o.candidate): o for o in result.options}
-    order = ([o.candidate for o in result.options]
-             + [c for c in result.ranked if id(c) not in option_of])
+    order = [o.candidate for o in result.options]
+    if club is None:
+        order += [c for c in result.ranked if id(c) not in option_of]
     rank_of = {id(c): i + 1 for i, c in enumerate(result.ranked)}
     dlnames = render.dedupe_names([
         render.route_basename(result.when, c.distance_km, unit, c.shape,
