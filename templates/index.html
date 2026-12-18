@@ -96,11 +96,15 @@
 
     <div class="field">
       <label for="start">When</label>
-      <div style="display:flex; gap:8px; align-items:center">
-        <input type="datetime-local" id="start" name="start" value="{{ d.start if 'T' in d.start else '' }}" style="min-width:0">
-        <button type="button" id="nowbtn" class="btn">
+      <input type="datetime-local" id="start" name="start" value="{{ d.start if 'T' in d.start else '' }}" step="900" style="min-width:0">
+      <div class="chips when-chips" role="group" aria-label="Quick start times">
+        <button type="button" class="chip" data-when="now">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Now</button>
+        <button type="button" class="chip" data-when="hour">In 1 hr</button>
+        <button type="button" class="chip" data-when="morning">Tomorrow 7 AM</button>
+        <button type="button" class="chip" data-when="weekend">Sat 8 AM</button>
       </div>
+      <p class="hint" id="when-hint" aria-live="polite"></p>
     </div>
 
     <details class="more">

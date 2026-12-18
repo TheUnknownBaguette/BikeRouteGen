@@ -228,6 +228,8 @@ select { appearance: none; padding-right: 34px; background-repeat: no-repeat; ba
   display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .chip svg { width: 13px; height: 13px; }
 @media (hover: hover) { .chip:hover { border-color: var(--brand); color: var(--brand); } }
+.chip.on { border-color: var(--brand); color: var(--brand); background: color-mix(in srgb, var(--brand) 12%, var(--surface)); }
+#start { width: 100%; }
 
 /* toggle chips (shapes) */
 .togs { display: flex; flex-wrap: wrap; gap: 6px; }

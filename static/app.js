@@ -71,20 +71,180 @@ function wrPicked(lat, lng, label, zoom) {
   });
 })();
 
-// Start-time field: default to the current local hour (matching what "now" means)
-// and let the "Set to now" link reset it.
+// Start-time field. Defaults to the next quarter hour a few minutes out (3:48 ->
+// 4:00, never a time already gone), with quick picks for the usual ride times and
+// a line under it that reads the choice back: when that is, when you'd be home at
+// your pace, and whether that's after dark where you start.
 (function () {
   var start = document.getElementById('start');
   if (!start) return;
-  function localNowHour() {
-    var d = new Date();
-    d.setMinutes(0, 0, 0);                              // round to the hour
-    var local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
-    return local.toISOString().slice(0, 16);           // 'YYYY-MM-DDTHH:MM' (local)
+  var hint = document.getElementById('when-hint');
+  var chips = document.querySelectorAll('.chip[data-when]');
+  var touched = false;                                 // the rider set it themselves
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function value(d) {                                  // 'YYYY-MM-DDTHH:MM', local
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+           'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
-  if (!start.value) start.value = localNowHour();
-  var btn = document.getElementById('nowbtn');
-  if (btn) btn.addEventListener('click', function () { start.value = localNowHour(); });
+  function parse(v) {
+    var m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/.exec(v || '');
+    return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) : null;
+  }
+  function quarter(d, minAhead) {                      // next :00/:15/:30/:45 past d + minAhead
+    var t = new Date(d.getTime() + minAhead * 60000);
+    var q = Math.ceil((t.getHours() * 60 + t.getMinutes() + (t.getSeconds() ? 1 : 0)) / 15) * 15;
+    return new Date(t.getFullYear(), t.getMonth(), t.getDate(), 0, q);
+  }
+  function at(daysAhead, h) {
+    var n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), n.getDate() + daysAhead, h, 0);
+  }
+  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  // the next weekend morning ride: Saturday 8 AM, or Sunday once Saturday's has gone
+  function weekend() {
+    var n = new Date(), d = n.getDay();
+    var ahead = d === 6 ? (n.getHours() < 8 ? 0 : 1) : d === 0 ? (n.getHours() < 8 ? 0 : 6) : 6 - d;
+    return at(ahead, 8);
+  }
+  function morning() { return new Date().getHours() < 5 ? at(0, 7) : at(1, 7); }
+  var PRESETS = {
+    now: function () { return quarter(new Date(), 5); },
+    hour: function () { return quarter(new Date(), 60); },
+    morning: morning,
+    weekend: weekend
+  };
+  function labelChips() {
+    chips.forEach(function (c) {
+      var k = c.getAttribute('data-when');
+      if (k === 'morning') c.lastChild.textContent = (new Date().getHours() < 5 ? 'This morning' : 'Tomorrow') + ' 7 AM';
+      if (k === 'weekend') c.lastChild.textContent = DAYS[weekend().getDay()] + ' 8 AM';
+    });
+  }
+
+  // --- sunrise / sunset (the usual NOAA approximation; good to a minute or two)
+  function sun(day, lat, lng) {
+    var rad = Math.PI / 180, dayMs = 864e5, J1970 = 2440588, J2000 = 2451545, e = rad * 23.4397;
+    var lw = rad * -lng, phi = rad * lat;
+    var noon = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 12).getTime();
+    var n = Math.round(noon / dayMs - 0.5 + J1970 - J2000 - 0.0009 - lw / (2 * Math.PI));
+    var ds = 0.0009 + lw / (2 * Math.PI) + n;
+    var M = rad * (357.5291 + 0.98560028 * ds);
+    var C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
+    var L = M + C + rad * 102.9372 + Math.PI;
+    var dec = Math.asin(Math.sin(L) * Math.sin(e));
+    var Jnoon = J2000 + ds + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    var cosw = (Math.sin(rad * -0.833) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec));
+    if (cosw < -1 || cosw > 1) return null;              // polar day or night
+    var Jset = J2000 + 0.0009 + (Math.acos(cosw) + lw) / (2 * Math.PI) + n +
+               0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    function date(j) { return new Date((j + 0.5 - J1970) * dayMs); }
+    return { rise: date(2 * Jnoon - Jset), set: date(Jset) };
+  }
+  // where the ride starts, as far as the page knows: the picked start, the map
+  // once zoomed in to a region, else your last start
+  function place() {
+    var la = parseFloat((document.getElementById('picked_lat') || {}).value);
+    var ln = parseFloat((document.getElementById('picked_lng') || {}).value);
+    if (isFinite(la) && isFinite(ln)) return { lat: la, lng: ln };
+    var c = window.wrMapCenter && window.wrMapCenter(), z = window.wrMapZoom && window.wrMapZoom();
+    if (c && z >= 7) return c;
+    try {
+      var last = JSON.parse(localStorage.getItem('windroute:last-start') || 'null');
+      if (last && isFinite(last.lat)) return { lat: +last.lat, lng: +last.lng };
+    } catch (e) {}
+    return null;
+  }
+  function clock(d) {
+    var h = d.getHours(), m = d.getMinutes();
+    return ((h + 11) % 12 + 1) + ':' + pad(m) + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+  function dayWord(d) {
+    var n = new Date(), a = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+    var diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - a) / 864e5);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Tomorrow';
+    if (diff > 1 && diff < 7) return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()];
+    return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+  function rideHours() {
+    var dist = parseFloat((document.getElementById('distance') || {}).value);
+    var pace = parseFloat((document.getElementById('speed') || {}).value);
+    return dist > 0 && pace > 0 ? dist / pace : null;   // same unit for both
+  }
+
+  function update() {
+    var d = parse(start.value), now = new Date();
+    var cur = start.value;
+    chips.forEach(function (c) {
+      var on = value(PRESETS[c.getAttribute('data-when')]()) === cur;
+      c.classList.toggle('on', on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (!hint) return;
+    if (!d) { hint.textContent = ''; return; }
+    if (d < new Date(now.getTime() - 5 * 60000)) {
+      hint.textContent = 'That time has already passed. Pick Now or a new time.';
+      hint.classList.add('hint-warn');
+      return;
+    }
+    hint.classList.remove('hint-warn');
+    var mins = Math.round((d - now) / 60000);
+    var when = mins < 60 && dayWord(d) === 'Today'
+      ? (mins <= 1 ? 'Right now' : 'In ' + mins + ' min') + ' (' + clock(d) + ')'
+      : dayWord(d) + ' at ' + clock(d);
+    var hrs = rideHours(), end = hrs ? new Date(d.getTime() + hrs * 3600000) : null;
+    var back = end ? 'back around ' + clock(end) : '';
+    var p = place(), s = p && sun(d, p.lat, p.lng), dark = false, sunNote = '';
+    if (s) {
+      if (d < s.rise) { sunNote = 'before sunrise (' + clock(s.rise) + ')'; dark = true; }
+      else if (d >= s.set) { sunNote = 'after dark (sunset ' + clock(s.set) + ')'; dark = true; }
+      else if (end && end > s.set) { back += ', after sunset (' + clock(s.set) + ')'; dark = true; }
+      else if (!end || s.set - end < 2 * 3600000) sunNote = 'sunset ' + clock(s.set);   // only when it's close
+    }
+    var parts = [when + (sunNote && dark ? ', ' + sunNote : '')];
+    if (back) parts.push(back);
+    if (sunNote && !dark) parts.push(sunNote);
+    hint.textContent = parts.join(' · ') + (dark ? '. Bring lights.' : '');
+    hint.classList.toggle('hint-warn', dark);
+  }
+
+  // a fresh form, or one left open / brought back with a time that's gone: the
+  // next quarter hour
+  var given = parse(start.value);
+  if (!given || given < new Date(Date.now() - 5 * 60000)) start.value = value(PRESETS.now());
+  else touched = true;                                 // "Edit plan" brought back a time you chose
+  labelChips();
+  chips.forEach(function (c) {
+    c.addEventListener('click', function () {
+      start.value = value(PRESETS[c.getAttribute('data-when')]());
+      touched = c.getAttribute('data-when') !== 'now';
+      update();
+    });
+  });
+  start.addEventListener('input', function () { touched = true; update(); });
+  ['distance', 'speed'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('input', update);
+  });
+  window.addEventListener('wr:picked', update);
+  window.addEventListener('wr:moved', update);
+  // keep "in 12 min" true, and an untouched default from slipping into the past
+  setInterval(function () {
+    if (!touched) {
+      var d = parse(start.value);
+      if (!d || d < new Date()) start.value = value(PRESETS.now());
+    }
+    labelChips();
+    update();
+  }, 30000);
+  // planning an untouched default: the soonest time, not one picked minutes ago
+  var form = start.form;
+  if (form) form.addEventListener('submit', function () {
+    var d = parse(start.value);
+    if (!touched || (d && d < new Date())) start.value = value(PRESETS.now());
+  });
+  update();
 })();
 
 // Distance quick-pick chips: clicking one fills the distance field.
