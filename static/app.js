@@ -247,6 +247,45 @@ function wrPicked(lat, lng, label, zoom) {
   update();
 })();
 
+// Advanced options: staging quick picks, the surface choice explained, the leeway
+// unit following the distance unit, and a summary on the closed header of what's
+// changed from the defaults.
+(function () {
+  var more = document.getElementById('more');
+  if (!more) return;
+  var area = document.getElementById('ride_area');
+  document.querySelectorAll('.chip[data-area]').forEach(function (c) {
+    c.addEventListener('click', function () { if (area) { area.value = c.getAttribute('data-area'); sync(); } });
+  });
+  var sh = document.getElementById('surface-hint'), tolU = document.getElementById('tol-unit');
+  var aside = document.getElementById('more-aside'), plain = aside ? aside.textContent : '';
+  var NAMES = { '6': 'quick search', '16': 'thorough search', osm: 'detailed surface', both: 'both surface sources' };
+  function checked(name) { var el = more.querySelector('input[name="' + name + '"]:checked'); return el ? el.value : ''; }
+  function sync() {
+    var src = checked('surface_source') || 'ors';
+    if (sh) sh.textContent = sh.getAttribute('data-' + src) || '';
+    var unit = document.querySelector('input[name="unit"]:checked');
+    if (tolU && unit) tolU.textContent = unit.value === 'km' ? 'km' : 'mi';
+    var a = area ? area.value.trim() : '';
+    document.querySelectorAll('.chip[data-area]').forEach(function (c) {
+      c.classList.toggle('on', c.getAttribute('data-area').toLowerCase() === a.toLowerCase());
+    });
+    var shapes = [].map.call(more.querySelectorAll('input[name="shapes"]:checked'), function (i) { return i.value; });
+    var bits = [];
+    if (shapes.join() !== 'loop,lollipop,rectangle') bits.push(shapes.length ? shapes.join(', ') : 'no shapes');
+    if (NAMES[checked('candidates')]) bits.push(NAMES[checked('candidates')]);
+    if (NAMES[src]) bits.push(NAMES[src]);
+    if (a) bits.push('staging: ' + a);
+    if (more.querySelector('input[name="refine"]:checked')) bits.push('polish');
+    if (more.querySelector('input[name="classify"]:checked')) bits.push('terrain');
+    if (aside) { aside.textContent = bits.length ? bits.join(' · ') : plain; aside.classList.toggle('changed', !!bits.length); }
+  }
+  more.addEventListener('change', sync);
+  if (area) area.addEventListener('input', sync);
+  document.querySelectorAll('input[name="unit"]').forEach(function (r) { r.addEventListener('change', sync); });
+  sync();
+})();
+
 // Distance quick-pick chips: clicking one fills the distance field.
 (function () {
   var dist = document.getElementById('distance');

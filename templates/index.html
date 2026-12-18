@@ -107,78 +107,93 @@
       <p class="hint" id="when-hint" aria-live="polite"></p>
     </div>
 
-    <details class="more">
+    <details class="more" id="more">
       <summary>
         <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
         Advanced options
-        <span class="aside">shapes, surface, staging…</span>
+        <span class="aside" id="more-aside">shapes, search, surface…</span>
       </summary>
       <div class="inner">
         <div class="field">
-          <span class="label">Route shapes</span>
+          <span class="label">Route shapes <span class="sub">pick any; the best of each is compared</span></span>
           {% set shape_help = {
-            'loop': 'A round trip on different roads out and back — the usual pick.',
-            'lollipop': 'Ride a stem out, loop around the far end, stem back.',
-            'rectangle': 'Long leg into the wind, short crosswind jog, long leg home — great in grid country.',
-            'out-and-back': 'Same roads there and back (a simple retrace).'} %}
-          <div class="togs">
-            {% for s in all_shapes %}
-              <label class="tog" title="{{ shape_help[s] }}"><input type="checkbox" name="shapes" value="{{ s }}"
-                {{ 'checked' if s in d.shapes }}><span>{{ s }}</span></label>
+            'loop': ('Loop', 'Different roads out and back. The usual pick.',
+                     '<circle cx="12" cy="12" r="7"/>'),
+            'lollipop': ('Lollipop', 'A stem out, a loop at the far end, the stem back.',
+                         '<path d="M12 21v-6"/><circle cx="12" cy="9" r="6"/>'),
+            'rectangle': ('Rectangle', 'Long leg into the wind, short jog across, long leg home. Great on a road grid.',
+                          '<rect x="4" y="6" width="16" height="12" rx="1.5"/>'),
+            'out-and-back': ('Out-and-back', 'The same roads there and back.',
+                             '<path d="M4 12h16"/><path d="M16 8l4 4-4 4"/><path d="M8 8l-4 4 4 4"/>')} %}
+          <div class="shape-grid">
+            {% for s in all_shapes %}{% set h = shape_help[s] %}
+              <label class="shape-card"><input type="checkbox" name="shapes" value="{{ s }}" {{ 'checked' if s in d.shapes }}>
+                <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ h[2]|safe }}</svg>
+                  <b>{{ h[0] }}</b><small>{{ h[1] }}</small></span></label>
             {% endfor %}
           </div>
-          <ul class="notes" style="margin-top:8px">
-            {% for s in all_shapes %}<li><strong style="color:var(--ink); font-weight:600">{{ s }}</strong> — {{ shape_help[s] }}</li>{% endfor %}
-          </ul>
         </div>
 
-        <div class="row">
-          <div class="field">
-            <label for="surface_source">Surface data
-              <span class="help" tabindex="0"
-                    aria-label="Where road-surface data comes from. ors is the fast default; osm reads finer OpenStreetMap tags and on-road bike lanes; both cross-checks them and flags disagreements."
-                    data-tip="Where road-surface data comes from. ors is the fast default; osm reads finer OpenStreetMap tags and on-road bike lanes; both cross-checks them and flags disagreements.">i</span></label>
-            <select id="surface_source" name="surface_source">
-              {% for v in ['ors','osm','both'] %}
-                <option value="{{ v }}" {{ 'selected' if d.surface_source==v }}>{{ v }}</option>
-              {% endfor %}
-            </select>
+        <div class="field">
+          <span class="label">How hard to search <span class="sub">more routes compared = slower, uses more of the free routing quota</span></span>
+          {% set cand = d.candidates|string %}
+          {% set cand = cand if cand in ['6','10','16'] else '10' %}
+          <div class="seg" role="group" aria-label="How many routes to compare">
+            {% for v, name in [('6','Quick'), ('10','Standard'), ('16','Thorough')] %}
+            <label class="seg-opt"><input type="radio" name="candidates" value="{{ v }}" {{ 'checked' if cand==v }}>
+              <span>{{ name }} <small class="seg-n">{{ v }}</small></span></label>
+            {% endfor %}
           </div>
+        </div>
+
+        <div class="field">
+          <span class="label">Surface data</span>
+          <div class="seg" role="group" aria-label="Surface data source">
+            {% for v, name in [('ors','Fast'), ('osm','Detailed'), ('both','Both')] %}
+            <label class="seg-opt"><input type="radio" name="surface_source" value="{{ v }}" {{ 'checked' if d.surface_source==v }}>
+              <span>{{ name }}</span></label>
+            {% endfor %}
+          </div>
+          <p class="hint" id="surface-hint" data-ors="OpenRouteService's surface tags. Quick and fine for most rides."
+             data-osm="Reads OpenStreetMap's finer surface tags and on-road bike lanes. A little slower."
+             data-both="Checks both and flags roads where they disagree. Slowest."></p>
+        </div>
+
+        <div>
           {% if not club %}
           <div class="field">
-            <label for="ride_area">Ride-area staging
-              <span class="help left" tabindex="0"
-                    aria-label="Optionally ride somewhere quieter first. Blank starts right here; auto finds the nearest quiet countryside; a direction like south heads that way; or name a place to aim for."
-                    data-tip="Optionally ride somewhere quieter first. Blank starts right here; auto finds the nearest quiet countryside; a direction like south heads that way; or name a place to aim for.">i</span></label>
-            <input type="text" id="ride_area" name="ride_area" value="{{ d.ride_area }}" placeholder="auto · S · a place">
+            <label for="ride_area">Ride somewhere quieter first
+              <span class="help" tabindex="0"
+                    aria-label="Blank starts right here. auto finds the nearest quiet countryside; a direction like S heads that way; or name a town to aim for."
+                    data-tip="Blank starts right here. auto finds the nearest quiet countryside; a direction like S heads that way; or name a town to aim for.">i</span></label>
+            <input type="text" id="ride_area" name="ride_area" value="{{ d.ride_area }}" placeholder="Start right here">
+            <div class="chips">
+              {% for v, name in [('', 'Here'), ('auto','Auto'), ('N','N'), ('E','E'), ('S','S'), ('W','W')] %}
+              <button type="button" class="chip" data-area="{{ v }}">{{ name }}</button>
+              {% endfor %}
+            </div>
           </div>
           {% endif %}
-        </div>
-
-        <div class="row">
           <div class="field">
-            <label for="tolerance">Distance tolerance
-              <span class="help" tabindex="0"
-                    aria-label="How far over or under your target distance is OK with no penalty, in your chosen unit."
-                    data-tip="How far over or under your target distance is OK with no penalty, in your chosen unit.">i</span></label>
-            <input type="number" id="tolerance" name="tolerance" value="{{ d.tolerance }}" step="any" min="0">
-          </div>
-          <div class="field">
-            <label for="candidates">Candidates
+            <label for="tolerance">Distance leeway
               <span class="help left" tabindex="0"
-                    aria-label="How many routes to generate and compare. More improves the odds of a good match but is slower and uses more API calls."
-                    data-tip="How many routes to generate and compare. More improves the odds of a good match but is slower and uses more API calls.">i</span></label>
-            <input type="number" id="candidates" name="candidates" value="{{ d.candidates }}" min="1" max="20">
+                    aria-label="How far over or under your distance a route can be with no penalty."
+                    data-tip="How far over or under your distance a route can be with no penalty.">i</span></label>
+            <div class="with-unit input-unit" style="max-width:160px">
+              <span class="pm" aria-hidden="true">±</span>
+              <input type="number" id="tolerance" name="tolerance" value="{{ d.tolerance }}" step="any" min="0" max="50">
+              <span class="unit" id="tol-unit">{{ 'km' if d.unit=='km' else 'mi' }}</span>
+            </div>
           </div>
         </div>
 
-        <div class="checks">
-          <label><input type="checkbox" name="corrections" {{ 'checked' if d.corrections }}>
-            Apply my road notes (corrections)</label>
-          <label><input type="checkbox" name="classify" {{ 'checked' if d.classify }}>
-            Adapt tuning to the local terrain (mountains, suburbs, coast…)</label>
-          <label><input type="checkbox" name="refine" {{ 'checked' if d.refine }}>
-            Refine the top routes (nudge + re-route for a better score; a little slower)</label>
+        <div class="switches">
+          <label class="switch"><input type="checkbox" name="refine" {{ 'checked' if d.refine }}>
+            <span class="track" aria-hidden="true"></span>
+            <span><b>Polish the top routes</b><small>Nudges and re-routes the best few for a better score. A little slower.</small></span></label>
+          <label class="switch"><input type="checkbox" name="classify" {{ 'checked' if d.classify }}>
+            <span class="track" aria-hidden="true"></span>
+            <span><b>Tune for the local terrain</b><small>Reads whether you're in hills, suburbs, farmland or on a coast and adjusts the scoring.</small></span></label>
         </div>
       </div>
     </details>

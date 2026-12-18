@@ -70,7 +70,7 @@ class _Stopwatch:
 
 def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 shapes=("loop", "lollipop", "rectangle"), surface_source="ors",
-                ride_area=None, tolerance=3.0, candidates=12, corrections=True,
+                ride_area=None, tolerance=3.0, candidates=10, corrections=True,
                 corrections_file=None, api_key=None, n_alternatives=2,
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,

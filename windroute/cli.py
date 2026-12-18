@@ -88,7 +88,7 @@ def plan(
              "staging zone. Omit for a normal ride from the start point."),
     out: str = typer.Option(None, "--out", "-o", help="Output file basename. Omit for "
                             "auto-named files (e.g. jun14-30mi-loop-Swind.gpx)."),
-    candidates: int = typer.Option(12, "--candidates", help="Routes to generate and rank."),
+    candidates: int = typer.Option(10, "--candidates", help="Routes to generate and rank."),
     corrections: bool = typer.Option(
         True, "--corrections/--no-corrections",
         help="Apply your personal 'I rode this' correction cache on top of the "

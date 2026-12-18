@@ -201,7 +201,7 @@ FORM_DEFAULTS = {
     "location": "Chicago, IL", "distance": "30", "unit": "mi", "start": "now",
     "ride_type": "road", "speed": "17", "shapes": ["loop", "lollipop", "rectangle"],
     "surface_source": "ors", "ride_area": "", "tolerance": "3",
-    "candidates": "12", "corrections": True, "classify": False, "refine": False,
+    "candidates": "10", "corrections": True, "classify": False, "refine": False,
     "club_start": "",
 }
 ALL_SHAPES = ["loop", "lollipop", "rectangle", "out-and-back"]
@@ -236,7 +236,7 @@ def _sweep_old_files():
 
 # Hidden fields that carry an exact picked start point through an "Edit plan" trip.
 PICKED_FIELDS = ("picked_lat", "picked_lng", "picked_label")
-CHECKBOXES = ("corrections", "classify", "refine")
+CHECKBOXES = ("classify", "refine")
 
 
 def _form_values(f):
@@ -376,8 +376,8 @@ def plan():
             ride_area=(f.get("ride_area", "").strip() or None) if club is None else None,
             tolerance=_clamp(f.get("tolerance", 3), 0, 50, 3),
             speed=_clamp(f.get("speed", 17), 3, 40, 17),
-            candidates=int(_clamp(f.get("candidates", 12), 1, 20, 12)),
-            corrections=("corrections" in f),
+            candidates=int(_clamp(f.get("candidates", 10), 1, 20, 10)),
+            corrections=True,          # no-op on the site (notes live with the CLI)
             classify=("classify" in f),
             refine=("refine" in f),
             api_key=_ors_key(club),
