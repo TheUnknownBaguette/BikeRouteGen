@@ -4,9 +4,15 @@
 This file is the single source of truth for what the project is, what's built, and
 the non-obvious decisions behind it. Keep it updated when you finish a feature.
 
-**Current work:** `GAME_PLAN.md` (Oct 2026) — the agreed next steps (Ride with GPS upload,
-personal heatmap, traffic counts, bike-suitability, routability), with API facts, ground
-rules and the owner's open questions. Start there when picking up new work. The
+**How it's used now (Dec 2026):** the owner uses the **hosted Render site**
+(bikeroutegen.onrender.com, deployed from `main`), the **Claude connector** (claude.ai as a
+coach: "plan Saturday's ride"), and **club mode** for the Champaign-Urbana club on the same
+service (routes.illinicycling.org). The CLI is for development, road notes, trip import and
+`club-build`.
+
+**Current work:** `GAME_PLAN.md` — the agreed next steps (traffic counts, routability,
+OAuth for the connector, ...) with API facts, ground rules, the owner's open questions and
+a status log of what shipped. Start there when picking up new work. The
 "work-plan Task N" / "CODE_HEALTH Task X" references below point at the finished plans
 in `docs/archive/` (`ROUTE_ALGO_WORKPLAN.md`, `CODE_HEALTH_WORKPLAN.md`).
 
@@ -86,17 +92,19 @@ download, the selected route with direction chevrons, wind arrows per section an
 elevation profile, plus Share / Edit plan. GPX files are written to `static/out/`
 (gitignored, swept after 1 h). `webapp.py` reads `HOST`/`PORT` from the env (default
 local), so the same file serves locally and on a server. Form: start point by address
-search (`/suggest` → `engine.suggest_places`, Photon, biased to the map area), map click,
-or "my location"; pace (default 17); **start time** is a `datetime-local` picker
-(prefilled client-side to the local hour; empty → "now"); each advanced option has an
-**ⓘ hover tooltip**; the prefilled location is **Chicago, IL** (not the owner's town).
+search (browser asks Esri first, then Photon / `/suggest`; see "Address search"), map
+click, or "my location"; pace (default 17); **When** is a `datetime-local` picker
+defaulting to the next quarter hour, with quick picks and a sunrise/sunset read-back
+(see "When field"); each advanced option has an **ⓘ hover tooltip**; a fresh form opens
+on this browser's last start (no pre-filled town otherwise).
 Routes: `/` form, `/plan`, `/share` (shared-link page), `/suggest`, `/about`,
 `/download/<file>`. `run.bat` is **self-healing**: it builds the venv on first run and
 rebuilds it if one was synced from another machine (a venv isn't relocatable — see gotchas).
 
-**Previewing locally from Claude Code:** the `webapp-c` entry in the parent folder's
-`.claude/launch.json` serves the app with waitress on port 5057 (no browser pop-up). The
-older `webapp` entry there points at a `D:/OneDrive/...` path from the owner's other PC.
+**Previewing locally from Claude Code:** the `bikeroutegen` entry in
+`Code\claude\.claude\launch.json` serves the app with waitress on port 5062 (no browser
+pop-up). The project moved to `Code\Personal\BikeRouteGen`; the older `webapp`,
+`webapp-c` and `webapp-club` entries still point at old paths.
 
 **Hosting / future self-host (so friends need no key):** since Dec 2026 the start
 command is `uvicorn asgi:app --host 0.0.0.0 --port $PORT --proxy-headers
@@ -135,9 +143,11 @@ windroute/
                   linear-time lookup) / Candidate / RouteOption
   geometry.py     pure primitives: _bearing/_haversine_km/_destination/_polyline_km/
                   _self_intersections/_thin + compass_label/parse_compass/COMPASS_16
-  geocode.py      geocode (coords / addresses via biased Photon->Nominatim / towns) +
-                  suggest_places (Photon autocomplete, map-area bias, 15-min cache) +
-                  house_number/missing_house_number + DMS/coords parsing
+  geocode.py      geocode (coords / addresses via Esri -> biased Photon -> Census ->
+                  Nominatim / towns) + suggest_places (Esri first, then Photon + Census,
+                  map-area bias, 15-min cache) + house_number/missing_house_number +
+                  DMS/coords parsing
+  exposure.py     land-cover shelter map (Impact Observatory/Esri 10 m) -> wind factor
   wind.py         get_wind (+ get_wind_historical): Open-Meteo primary (one multi-location
                   request -> WindField), US NWS fallback (start-point field), calm
                   Wind(known=False) on dual failure (Task B1)
@@ -155,8 +165,10 @@ windroute/
   workout.py      workout-aware planning: effort windows (DP over efforts), fit ranking,
                   Intervals.icu distance-step text, effort course points (pure)
   learn.py        analyse imported trips -> rider profile + suggested weight changes (pure); geographic clustering + region_mismatch_note + save/load training-region archetype (Task 8)
+  club.py         club mode: config, club roads grid, exits, route library
+  cues.py         turn-by-turn cues + TCX course file (cues + effort course points)
   render.py       map image + GPX output
-  cli.py          CLI front-end: plan / classify / mark / roads-import / corrections / forget / rwgps-login / import / learn
+  cli.py          CLI front-end: plan / classify / mark / roads-import / corrections / forget / rwgps-login / import / learn / club-build
 webapp.py         local/hosted web front-end (Flask): / /plan /share /suggest /about /download;
                   builds the results page payload (#route-data JSON); headers + rate limit
 mcp_server.py     Claude connector (MCP tools) over planner + webapp.build_results
@@ -171,8 +183,9 @@ static/           style.css (all styles, light + dark) / app.js (form, address s
                   :active fix) / vendor/ (Leaflet 1.9.4) / out/ (generated
                   GPX, gitignored, swept hourly)
 run.bat           double-click launcher; self-builds/repairs the venv (see gotchas)
-Procfile          prod start command for a host (waitress-serve webapp:app)
-README.md         user-facing setup + usage
+Procfile          prod start command for a host (uvicorn asgi:app ...)
+README.md         user-facing: how it's used (site, connector, club), hosting env vars, CLI
+GAME_PLAN.md      next steps + status log
 requirements.txt  deps
 ```
 **Design rule:** every front-end (CLI, web, Discord) is a thin layer over
@@ -484,7 +497,7 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   so "Harbor Lane" no longer rides along with "Harbor Point Lane". Outside the US
   with Photon down, only town names work: a keyed autocomplete (Geoapify / LocationIQ
   free tier) would be the next step if that matters.
-  **Type-ahead from the browser (2026-12-17, local commit):** the page now asks Photon
+  **Type-ahead from the browser (2026-12-17):** the page now asks Photon
   itself (Photon sends `Access-Control-Allow-Origin: *`; CSP gained
   `connect-src 'self' https://photon.komoot.io`; the About page says so), in parallel
   with `/suggest`, and shows whichever answers first. Photon's lat/lon bias is too weak
@@ -501,6 +514,32 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   half-typed; St/Ln/Ave = Street/Lane/Avenue; suffix optional; town words after the
   street ignored), so "12 harbor po" no longer matches "12 Harbor Pass". app.js mirrors
   it (`sameStreet`). Tests: `tests/test_address_search.py`.
+  **Esri first (2026-12-18, merged `search-esri`):** type-ahead now asks Esri's World
+  Geocoding Service from the browser (~0.2-0.4 s; finds suburban / lake-lane house numbers
+  OSM and the Census miss). Photon, Census and `/suggest` are only asked when Esri fails,
+  finds nothing, or lacks the typed house number. A suggestion's point is fetched when it's
+  highlighted or picked (Enter pins at once); Plan before then still works because the
+  server's `geocode()` and `/suggest` also try Esri first (`_esri_find` / `_esri_best`,
+  "real place" match types only), with the old chain behind it. `ESRI_API_KEY` (ArcGIS
+  Location Platform) is optional and is sent to the BROWSER (`data-esri-key`), so it must
+  be referrer-restricted; without it Esri still answers today. CSP `connect-src` allows
+  `geocode.arcgis.com`; /about credits Esri ("powered by Esri"). **Inline completion:**
+  when the top suggestion continues what's typed (commas optional) and is near the map /
+  last start, or is a recent start, the rest shows in grey; Tab or → takes it. Recent starts
+  match St/Ave/Ln spelled either way and replace older entries for the same spot.
+  Tests: `tests/test_esri_geocode.py`, `tests/test_address_search.py`.
+  **House number nobody has (2026-12-18):** picking the street of a typed address whose
+  number no source knows keeps the number in the name, zooms to the street and asks for a
+  click on the house; that click keeps the address as the pin's name and saves it to recent
+  starts, so the next search finds it at once, at the door. Late lookups no longer reopen
+  the list after a pick.
+- **When field (2026-12-18, `static/app.js`):** the start time defaults to the next quarter
+  hour a few minutes out (it used to show the hour already gone: 3:48 gave 3 PM), kept fresh
+  while the page sits open and re-taken at Plan unless the rider chose a time. Quick picks:
+  Now, In 1 hr, Tomorrow 7 AM, the next weekend morning. A line under it reads the choice
+  back: when, back around (distance / pace), and sunrise/sunset at the start (NOAA
+  approximation computed in the browser, no service), with a lights reminder when the ride
+  runs in the dark.
 - **Wind exposure** (2026-12-17, `windroute/exposure.py`): each stretch's headwind /
   tailwind is multiplied by how open the land around it is, from 1.0 (open) down to
   `EXPOSURE_MIN` 0.6 (fully built-up or wooded within `SHELTER_RADIUS_M` 200 m). Source:
@@ -686,8 +725,11 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   gitignored, 21 MB). Two parts, both off outside club mode:
   - **Club roads:** every ~20 m grid cell the club's rides pass through. `Candidate.club_frac`
     = share of the in-town riding (within `town_km`, 6.5, of the start) on them; scored as
-    `RouteWeights.w_club` (0 on the main site; `club_road_weight` 0.5 in club mode). Owner
-    chose a strong preference over fixed exits so routes can still change things up.
+    `RouteWeights.w_club` (0 on the main site; `club_road_weight` 0.8 in club mode since
+    2026-12-18, was 0.5, so leaving and re-entering town on club roads counts for more).
+    Owner chose a strong preference over fixed exits so routes can still change things up.
+    Plus a small `w_club_country` (0.2) for country riding on club roads: the club's rides
+    vouch for good stretches outside town, not only the way out.
   - **Club loops:** the ORS router rarely picks the club's streets itself, so half the
     candidates are the `club loop` shape (`routing._make_club_loop`): ONE ORS call from the
     start through an exit's 4 waypoints, a polygon loop bulging outward from the exit's end,
@@ -723,13 +765,19 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     no road starts an unnamed stretch, prefixed `cues.UNNAMED`, so it still gets a cue).
     Offered from the start they begin at (within 0.5 km), when within 25% of the distance;
     loops both ways round. No ORS calls; scored on wind/distance/turns/tidiness (no
-    busy/poor/surface data; the club vetted them). The best one is always among the
-    options ("Club route: <name>"). In first plans a club route was the top pick.
+    busy/poor/surface data; the club vetted them). Until Dec 2026 the best one was always among the
+    options ("Club route: <name>"); now they compete on score (see Dec 2026 changes below).
   - `club-build` keeps each exit's settings by matching where it ENDS (within 1 km), since
     exit ids shift when a start is added. Philo Rd exit is off.
     The form shows a start picker instead of the address search; cards show "N% club roads".
   - First live check (Oct 19, SE 4 mph): all 12 candidates came back; top picks 93-100%
     club roads; ordinary loops/rectangles still compete.
+  - **Dec 2026 changes (owner: club rides compete, no forced slot):** there's no longer a
+    reserved "Club route" pick; the club's own rides win only when they score best. Library
+    rides are offered only within the plan's tolerance (floor 5% of the distance, was 25%),
+    so a far-off ride no longer stands in for a new route. Club results list the three picks
+    plus up to `CLUB_MORE_CANDIDATES` (5) more under "More candidates" (the main site lists
+    every route; files are only written for routes that are shown). Tests: `tests/test_club.py`.
 - **Waypoint snapping (Oct 2026):** ORS calls send `radiuses` = 350 m for the start, 1.5 km
   for every other waypoint (`routing.START_SNAP_M` / `WAYPOINT_SNAP_M`). Corners in
   section-road farm country can be ~800 m from a road, and ORS's default 350 m dropped those
@@ -758,7 +806,7 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   >= 5 mph, or turns >= 45° in a >= 8 mph wind, during the ride. `learn.py` still uses the
   classic `wind_score` for past trips (single historical hour).
 
-- **Workout-aware planning + Claude connector** (2026-12-17, branch `feature/mcp-workout`).
+- **Workout-aware planning + Claude connector** (2026-12-17, merged to `main`).
   Why: the owner uses Claude (claude.ai) as a coach reading Intervals.icu; "plan
   Saturday's ride" should let Claude call the planner, pick a route, and write a
   distance-based workout matched to it, with no manual GPX/TCX step.
@@ -813,6 +861,13 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     `list_saved_starts` (club.json starts + env `MCP_SAVED_STARTS`: the owner's home is
     deliberately NOT in the public repo). `plan_route` / `send_to_rwgps` share the web
     app's per-IP limiter (key "mcp") and the site-wide ORS cap.
+  - **Cold-start lookups (2026-12-18):** the web form prefetches the OSM speed-limit and
+    service-road reads when a start is picked; the connector has no form, so `plan_route`
+    passes `plan_routes(lookup_wait_s=LOOKUP_WAIT_S)` (12 s) to wait longer for them once
+    the routes are ready, and `get_wind` calls `planner.prefetch_area(..., exact=True)`
+    since a plan usually follows. An endurance ride with no efforts writes one plain
+    `- Endurance ..km 65-72%` step (naming it after one road misled: "Endurance West Baker
+    Road 44km").
   - The plan view is built by `webapp.build_results` (extracted from `/plan`; the page
     is unchanged) and the share link by `webapp.share_fragment`, a Python port of
     `share.js encode` (Douglas-Peucker 4 m, deltas, raw deflate, base64url): **keep the
@@ -875,8 +930,11 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   passed; strips it otherwise.
 - **Nominatim can't reliably geocode named TRAILS or "&" intersections** — tell the user
   to use a street address or drop a pin for `lat,lng` at a trailhead.
-- **Web autocomplete uses Photon, NOT Nominatim:** Nominatim's policy forbids per-keystroke
-  autocomplete; Photon (komoot) is built for it (Open-Meteo is a town-only fallback).
+- **Web autocomplete uses Esri, then Photon, NOT Nominatim:** Nominatim's policy forbids
+  per-keystroke autocomplete; Esri (first, since Dec 2026) and Photon (komoot) are built for
+  it (Open-Meteo is a town-only fallback). The browser now calls Esri and Photon directly
+  (both send CORS headers; each host is in CSP `connect-src`); the rest below still holds
+  for the server-side `/suggest` path.
   `/suggest` is a **same-origin proxy** because the page CSP is `default-src 'self'` — a
   browser fetch straight to a geocoder would be blocked, and the proxy also lets us send a
   proper User-Agent. `suggest_places` over-fetches and re-ranks **prefix-then-population**

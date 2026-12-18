@@ -1,7 +1,9 @@
-# BikeRouteGen — Game Plan (Oct 2026)
+# BikeRouteGen — Game Plan (Oct 2026, updated Dec 2026)
 
 **What this is:** the next batch of ideas the owner and Claude brainstormed on 2026-10-08,
-written so any later session can pick them up cold. Go through it together, one item at a
+written so any later session can pick them up cold. Items 1, 2, 4, 5 and 8 are built;
+3 is shelved; 6 and 7 are open. Everything in the status log through 2026-12-18 is on
+`main` and live on Render. Go through it together, one item at a
 time: confirm the open questions with the owner, build, test, then mark the item done here.
 
 **Read first:** `PROJECT_CONTEXT.md` (what exists, gotchas). The older
@@ -31,11 +33,13 @@ time: confirm the open questions with the owner, build, test, then mark the item
 
 ### Environment cheat sheet (this PC)
 
-- Project: `C:\Users\gcook\OneDrive\Gus' School Folder\Code\claude\BikeRouteGen`; the venv is
-  `.venv` (rebuilt on this PC in Oct 2026). `run.bat` rebuilds it on other machines.
+- Project: `C:\Users\gcook\OneDrive\Gus' School Folder\Code\Personal\BikeRouteGen` (moved from
+  `Code\claude\BikeRouteGen`); the venv is `.venv`. `run.bat` rebuilds it on other machines.
 - Tests: `.venv/Scripts/python.exe -m pytest -q` (all offline).
-- Local preview from Claude Code: the `webapp-c` entry in the parent folder's
-  `.claude/launch.json` (waitress on port 5057). Restart it after Python/template changes.
+- Local preview from Claude Code: the `bikeroutegen` entry in
+  `Code\claude\.claude\launch.json` (waitress on port 5062; the `webapp-c` / `webapp-club`
+  entries still point at the old `Code\claude\BikeRouteGen` path). Restart it after
+  Python/template changes.
 - `ORS_API_KEY` is set in the Windows user environment. ORS now lives at
   `api.heigit.org/openrouteservice` (see PROJECT_CONTEXT gotchas). The free plan is 2,000
   directions requests/day and 40/minute; one plan uses about 8-15.
@@ -301,7 +305,8 @@ the owner reviews the exits `club-build` found (disable rarely-used ones, mark w
 ones) (done: Philo Rd off); host it (decided 2026-10-19: same Render service,
 `CLUB_HOSTS=routes.illinicycling.org` via a CNAME on WordPress.com DNS, an uptime pinger
 so it never sleeps, and a WordPress menu link since the Personal plan strips iframes);
-tune `club_road_weight` (0.5) after a few real club plans.
+tune `club_road_weight` after a few real club plans (done 2026-12-18: 0.5 -> 0.8). Hosting
+is live on routes.illinicycling.org.
 
 ---
 
@@ -344,3 +349,9 @@ database), and handling token refresh. Revisit when there's demand.
 | 2026-12-17 | code-health pass | **Done** (committed locally). Saved list items: `OrsLeg` NamedTuple, `_stem_and_loop` (lollipop/staging; 36 old-vs-new candidates identical), `_nearest_value`, test runner boilerplate gone (same 230 tests), `.python-version` 3.13 + CI matrix 3.11/3.13. **Found on 3.13:** two wind tests failed because Python 3.12+ `sum()` is compensated, so the segment straddling the halfway mark landed in a different half than on 3.11; both wind scores now split by segment midpoint (identical on both versions; a pure out-and-back into the wind is now exactly +2.0). `discord_bot.py` left alone (owner's call). |
 | 2026-12-17 | Claude connector + workouts | **Built** on branch `feature/mcp-workout` (not pushed). Workout-aware planning (`windroute/workout.py`) + MCP server (`mcp_server.py`, `asgi.py`, uvicorn) with plan_route / get_plan / get_route_file / send_to_rwgps / get_wind / list_saved_starts; `/healthz`. Owner to do: set `MCP_SECRET` (+ optional `MCP_SAVED_STARTS`) on Render, change the start command to uvicorn, merge to main, add the connector in claude.ai. Later: OAuth; a workout input on the web form; club mode for MCP plans |
 | 2026-12-17 | timing check | Measured LOCALLY (no Render API key; Render's logs need the owner's login). Bloomington 30 mi cold 11.1 s = routes 3.7 (ORS, 16 calls) + traffic 5.1 (Overpass speed-limit wait, at its cap) + service 1.5; same plan warm 6.0 s, ~all ORS routes (5.1). Champaign 50 mi 12.8 s: the service-road check hit its 7 s cap and was skipped (note shown). Land cover (exposure) adds 0.00 s. Biggest levers left: Overpass (traffic/service waits, already prefetched when a start is picked) and ORS's per-call time. |
+| 2026-12-17 | merged + pushed | `feature/mcp-workout` merged to `main` (f92fb80) and pushed with the Dec 17 local commits above; Render start command switched to uvicorn; connector added in claude.ai and in use. MCP `start_time` is required local time (Render runs in UTC) |
+| 2026-12-18 | Claude connector | MCP plans wait up to 12 s for the OSM traffic/service reads (`lookup_wait_s`; the connector has no form to prefetch them); `get_wind` warms them for the plan that usually follows; an endurance ride's single step is plain "Endurance" |
+| 2026-12-18 | 8 club mode | Owner: club rides compete, no forced slot. No reserved "Club route" pick; library rides only within the plan's tolerance (floor 5%, was 25%); `w_club_country` 0.2 for country riding on club roads; `club_road_weight` 0.5 -> 0.8; club results show the picks + up to 5 more routes (`CLUB_MORE_CANDIDATES`) |
+| 2026-12-18 | Address search | **Esri first** (merged `search-esri`): browser type-ahead asks Esri's World Geocoding Service (~0.2-0.4 s, finds house numbers OSM/Census miss); Photon/Census/`/suggest` only as fallback; server `geocode()` too. Optional `ESRI_API_KEY` (browser-visible: restrict by referrer). Inline grey completion (Tab / ->), sturdier recents. A house number no source knows: pick the street, click the house, and it's saved to recents |
+| 2026-12-18 | When field | Defaults to the next quarter hour (not the hour already gone); quick picks Now / In 1 hr / Tomorrow 7 AM / weekend morning; read-back line with return time and sunrise/sunset + lights reminder |
+| 2026-12-18 | docs | README rewritten around current use (site, connector, club; full env-var table; condensed CLI); LICENSE lists every outside data source and its terms; PROJECT_CONTEXT + this file caught up |
