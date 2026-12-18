@@ -367,5 +367,5 @@ Built with Python, [Flask](https://flask.palletsprojects.com/),
 
 > OpenStreetMap and CC BY 4.0 expect attribution to be *visible to people viewing the
 > maps*. The web app does this: the map corner credits the tile source, the panel footer
-> credits routing, map and weather, and `/about` carries every credit above (land cover
-> and geocoding included). Keep them if you fork or host it.
+> credits routing, map, weather and land cover, and `/about` carries every credit above
+> (geocoding included). Keep them if you fork or host it.
