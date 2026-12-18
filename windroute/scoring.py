@@ -30,7 +30,9 @@ def wind_score(coords, into_wind_bearing) -> float:
     cum = 0.0
     first, second = [], []
     for d, hw in segs:
-        (first if cum < half else second).append((d, hw))
+        # by the segment's midpoint: one straddling the halfway mark goes to the half
+        # holding most of it, not whichever side float rounding puts it on
+        (first if cum + d / 2 < half else second).append((d, hw))
         cum += d
 
     def wmean(group):
@@ -136,7 +138,7 @@ def timed_wind_score(coords, field, speed_mph=DEFAULT_RIDE_SPEED_MPH,
     half, run = total / 2.0, 0.0
     first, second = [], []
     for s in segs:
-        (first if run < half else second).append(s)
+        (first if run + s[0] / 2 < half else second).append(s)   # see wind_score
         run += s[0]
 
     def wmean(group, k):

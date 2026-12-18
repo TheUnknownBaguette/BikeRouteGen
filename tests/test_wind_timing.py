@@ -4,14 +4,10 @@ No network: wind fields are built by hand and the Open-Meteo call is stubbed.
 Covers the core premise change: a steady wind still scores exactly like the
 classic into-wind-first `wind_score`, but a wind that dies or shifts during the
 ride flips the preference (e.g. tailwind out, calm home beats headwind out, calm
-home). Run:  python tests/test_wind_timing.py
+home).
 """
 import datetime as dt
 import math
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, planner, wind
 from windroute.geometry import _destination
@@ -83,7 +79,9 @@ def test_shifting_wind_is_tracked():
     shift = _field([(0, 0.0, 12.0), (0.62, 0.0, 12.0), (0.7, 180.0, 12.0), (6, 180.0, 12.0)])
     north_first, out_n, back_n, _ = engine.timed_wind_score(_out_back(0.0), shift, 16.0)
     south_first, out_s, back_s, _ = engine.timed_wind_score(_out_back(180.0), shift, 16.0)
-    assert out_n > 5 and back_n > 5                # into it both legs
+    # into it both legs: the out leg's last third is after the swing (~0.65 h of
+    # ~0.95 h), so its mean headwind is ~4.7, the whole way home it's the full 12
+    assert out_n > 3 and back_n > 10
     assert out_s < -5 and back_s < -5              # tailwind both legs
     assert south_first > north_first
 
@@ -222,25 +220,3 @@ def test_wind_change_note():
     assert "15 mph N" in note and "0 mph" in note
     w = engine.Wind(0.0, 15.0, 20.0, "x", field=STEADY_N)
     assert planner._wind_change_note(w, *START, dt.datetime(2026, 6, 21, 8), 2.0) == ""
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)
