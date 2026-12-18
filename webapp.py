@@ -71,7 +71,9 @@ def current_club():
 
 @app.context_processor
 def _club_context():
-    return {"club": current_club()}
+    # ESRI_API_KEY, when set, also goes to the page: Esri keys are made for browser
+    # use (restrict it to this site's referrer in the ArcGIS dashboard).
+    return {"club": current_club(), "esri_key": os.environ.get("ESRI_API_KEY", "")}
 
 
 def _ors_key(club):
@@ -182,9 +184,9 @@ def _security_headers(resp):
         "img-src 'self' data: https://tile.openstreetmap.org "
         "https://*.tile-cyclosm.openstreetmap.fr https://*.tile.opentopomap.org; "
         "style-src 'self' 'unsafe-inline'; "
-        # address suggestions ask Photon straight from the browser (it refuses
-        # requests from this server's host)
-        "connect-src 'self' https://photon.komoot.io; "
+        # address suggestions ask Esri (and, as a fallback, Photon, which refuses
+        # requests from this server's host) straight from the browser
+        "connect-src 'self' https://geocode.arcgis.com https://photon.komoot.io; "
         "script-src 'self'; base-uri 'none'; form-action 'self'; "
         f"frame-ancestors {framers}"
     )

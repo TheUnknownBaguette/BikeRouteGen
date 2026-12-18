@@ -11,3 +11,15 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_esri(monkeypatch):
+    """Keep the suite offline: the Esri geocoder answers nothing unless a test
+    stubs it itself (geocode() and /suggest try it first)."""
+    from windroute import geocode as _g  # noqa: F401
+    mod = sys.modules["windroute.geocode"]
+    monkeypatch.setattr(mod, "_esri_find", lambda text, bias=None, count=3: [])

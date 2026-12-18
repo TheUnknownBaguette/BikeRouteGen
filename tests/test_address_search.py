@@ -249,8 +249,8 @@ def test_suggest_route_passes_the_street_hint():
         webapp.engine.suggest_places = orig
 
 
-def test_csp_lets_the_page_ask_photon():
+def test_csp_lets_the_page_ask_esri_and_photon():
     import webapp
     csp = webapp.app.test_client().get("/").headers["Content-Security-Policy"]
-    assert "connect-src 'self' https://photon.komoot.io" in csp
+    assert "connect-src 'self' https://geocode.arcgis.com https://photon.komoot.io" in csp
     assert "default-src 'self'" in csp

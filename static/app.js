@@ -129,7 +129,7 @@ function wrPicked(lat, lng, label) {
     if (pLabel) pLabel.value = '';
   }
 
-  var RECENT_KEY = 'windroute:recent-starts', RECENT_MAX = 5, DEBOUNCE_MS = 120;
+  var RECENT_KEY = 'windroute:recent-starts', RECENT_MAX = 5, DEBOUNCE_MS = 60;
   var cache = {};                     // 'query|lat,lng' -> items
   var items = [], sel = -1, timer = null, lastQ = '', ctrl = null, showingRecent = false;
 
@@ -138,15 +138,24 @@ function wrPicked(lat, lng, label) {
     catch (e) { return []; }
   }
   function saveRecent(it) {
-    if (!it || !it.label || /^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(it.label)) return;    // skip raw lat,lng pins
+    if (!it || !it.label || !isFinite(it.lat) || !isFinite(it.lng) ||
+        /^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(it.label)) return;    // skip raw lat,lng pins
     // (not house-number addresses: "5205 Kingston Ave" starts with a digit too)
-    var r = loadRecent().filter(function (x) { return x.label !== it.label; });
+    // one entry per place: the same spot saved under an older label is replaced
+    var r = loadRecent().filter(function (x) {
+      return x.label !== it.label && !(Math.abs(x.lat - it.lat) < 0.0005 && Math.abs(x.lng - it.lng) < 0.0006);
+    });
     r.unshift({ label: it.label, lat: +it.lat, lng: +it.lng });
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(r.slice(0, RECENT_MAX))); } catch (e) {}
   }
 
   function norm(s) { return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
   function tokens(q) { return norm(q).split(/[\s,]+/).filter(Boolean); }
+  // A label's words with St/Ave/Ln... spelled out, so "kingston avenue" finds a saved
+  // "Kingston Ave" and "kingston ave" a saved "Kingston Avenue".
+  function words(s) {
+    return norm(s).split(/[^a-z0-9]+/).filter(Boolean).map(function (w) { return ABBR[w] || w; });
+  }
   // where token t starts a word in normalized label l (-1 if nowhere), so "p"
   // matches "Park" but not "carPenter"
   function wordAt(l, t) {
@@ -155,9 +164,13 @@ function wrPicked(lat, lng, label) {
     }
     return -1;
   }
+  // every typed word starts a word of the label (abbreviations either way)
   function matches(label, toks) {
-    var l = norm(label);
-    return toks.every(function (t) { return wordAt(l, t) !== -1; });
+    var lw = words(label);
+    return toks.every(function (t) {
+      var full = ABBR[t];
+      return lw.some(function (w) { return w.indexOf(t) === 0 || (full && w.indexOf(full) === 0); });
+    });
   }
   // Where the rider is looking: the map once zoomed in to region level; on a fresh
   // page (map on the whole country) the last start they picked, else the map.
@@ -193,13 +206,109 @@ function wrPicked(lat, lng, label) {
     return cache[best + '|' + b].filter(function (it) { return matches(it.label, toks); });
   }
 
-  function close() { list.hidden = true; list.innerHTML = ''; items = []; sel = -1; showingRecent = false; }
+  function close() { list.hidden = true; list.innerHTML = ''; items = []; sel = -1; showingRecent = false; ghostOff(); }
   function choose(i) {
     if (i < 0 || i >= items.length) return;
     var it = items[i];
-    saveRecent(it);
-    wrPicked(it.lat, it.lng, it.label);
     close();
+    if (isFinite(it.lat) && isFinite(it.lng)) {
+      saveRecent(it);
+      wrPicked(it.lat, it.lng, it.label);
+      return;
+    }
+    // an Esri suggestion carries no point yet: show its text now, pin it when the
+    // lookup answers (~0.2 s; usually already fetched while it was highlighted).
+    // Planning before then still works: the server geocodes the same text.
+    input.value = it.label;
+    lastQ = it.label;
+    resolve(it).then(function (p) {
+      if (!p || input.value !== it.label) return;     // retyped meanwhile
+      saveRecent(p);
+      wrPicked(p.lat, p.lng, p.label);
+    });
+  }
+
+  // Esri World Geocoding: suggestions in ~0.2 s that know house numbers OSM and the
+  // Census miss. A suggestion is text + a key; its point comes from a second call.
+  var ESRI = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
+  var ESRI_KEY = input.getAttribute('data-esri-key') || '';
+  var resolved = {};                  // magicKey -> Promise of {label, lat, lng} | null
+  function esriLabel(t) { return String(t || '').replace(/,\s*USA$/, ''); }
+  function esriSuggest(q, opts) {
+    var a = area();
+    var url = ESRI + '/suggest?f=json&maxSuggestions=6&text=' + encodeURIComponent(q) +
+              (a && a.local ? '&location=' + a.lng.toFixed(3) + ',' + a.lat.toFixed(3) : '') +
+              (ESRI_KEY ? '&token=' + encodeURIComponent(ESRI_KEY) : '');
+    return fetch(url, opts).then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('esri ' + r.status)); })
+      .then(function (d) {
+        if (!d || d.error || !Array.isArray(d.suggestions)) return Promise.reject(new Error('esri'));
+        var seen = {};
+        return d.suggestions.filter(function (s) { return s.text && !s.isCollection; })
+          .map(function (s) { return { label: esriLabel(s.text), key: s.magicKey }; })
+          .filter(function (it) { var k = it.label.toLowerCase(); return seen[k] ? false : (seen[k] = 1); });
+      });
+  }
+  function resolve(it) {
+    if (isFinite(it.lat) && isFinite(it.lng)) return Promise.resolve(it);
+    if (!it.key) return Promise.resolve(null);
+    if (!resolved[it.key]) {
+      resolved[it.key] = fetch(ESRI + '/findAddressCandidates?f=json&maxLocations=1&magicKey=' +
+                               encodeURIComponent(it.key) + '&SingleLine=' + encodeURIComponent(it.label) +
+                               (ESRI_KEY ? '&token=' + encodeURIComponent(ESRI_KEY) : ''))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var c = d && d.candidates && d.candidates[0];
+          return c && c.location ? { label: it.label, lat: +c.location.y, lng: +c.location.x } : null;
+        })
+        .catch(function () { delete resolved[it.key]; return null; });
+    }
+    return resolved[it.key];
+  }
+
+  // Inline completion: when the top suggestion begins with exactly what's typed, the
+  // rest of it shows in grey after the cursor; Tab or → takes it (Enter does too).
+  var ghost = document.createElement('div');
+  ghost.className = 'ac-ghost';
+  ghost.setAttribute('aria-hidden', 'true');
+  var gTyped = document.createElement('span'), gRest = document.createElement('span');
+  gTyped.className = 'ac-ghost-typed'; gRest.className = 'ac-ghost-rest';
+  ghost.appendChild(gTyped); ghost.appendChild(gRest);
+  ghost.hidden = true;
+  holder.appendChild(ghost);
+  var ghostOn = false;
+  function ghostOff() { ghost.hidden = true; ghostOn = false; }
+  // what's left of `label` after the typed text `v`, read loosely (any case; the
+  // label's commas may be left out: "5205 kingston ave lis" continues as
+  // "le, IL, 60532"), or '' when the label doesn't start with it
+  function continues(label, v) {
+    var i = 0, j = 0, L = label.toLowerCase(), V = v.toLowerCase();
+    while (i < V.length && j < L.length) {
+      if (V[i] === L[j]) { i++; j++; }
+      else if (L[j] === ',' && V[i] === ' ') j++;
+      else return '';
+    }
+    return i === V.length && j < L.length ? label.slice(j) : '';
+  }
+  function ghostFor() {
+    ghostOff();
+    var v = input.value, it = items[0];
+    if (showingRecent || !it || v.trim().length < 2 || document.activeElement !== input ||
+        input.selectionStart !== v.length || input.selectionEnd !== v.length) return;
+    var rest = continues(it.label, v);
+    if (!rest) return;
+    if (!it.recent && !where(it, v)) return;        // no guessing a stranger's street far away
+    var cs = getComputedStyle(input);
+    ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'paddingLeft',
+     'paddingRight', 'paddingTop', 'paddingBottom', 'borderLeftWidth', 'borderTopWidth',
+     'borderRightWidth', 'borderBottomWidth', 'boxSizing'].forEach(function (k) { ghost.style[k] = cs[k]; });
+    ghost.style.left = input.offsetLeft + 'px'; ghost.style.top = input.offsetTop + 'px';
+    ghost.style.width = input.offsetWidth + 'px'; ghost.style.height = input.offsetHeight + 'px';
+    gTyped.textContent = v;
+    gRest.textContent = rest;
+    ghost.hidden = false;
+    if (input.scrollLeft > 0) { ghost.hidden = true; return; }   // text scrolled: can't line up
+    ghostOn = true;
+    if (sel < 0) { sel = 0; render(lastQ); }          // the guess is what Enter takes
   }
 
   // the label with the typed words in bold, built from DOM nodes (no innerHTML)
@@ -337,7 +446,10 @@ function wrPicked(lat, lng, label) {
     var lead = /^\s*(\d+[a-z]?)\s/i.exec(it.label);
     return !!lead && lead[1].toLowerCase() === a.num && sameStreet(q, it.label);
   }
-  function near(a, b) { return Math.abs(a.lat - b.lat) < 0.0004 && Math.abs(a.lng - b.lng) < 0.0005; }
+  function near(a, b) {
+    return isFinite(a.lat) && isFinite(b.lat) && Math.abs(a.lat - b.lat) < 0.0004 && Math.abs(a.lng - b.lng) < 0.0005;
+  }
+  function sameLabel(a, b) { return words(a).join(' ') === words(b).join(' '); }
   // exact addresses first (either source), then the rest, without repeats
   function merge(q, lists) {
     var all = [].concat.apply([], lists), out = [];
@@ -345,7 +457,7 @@ function wrPicked(lat, lng, label) {
     all.sort(function (a, b) { return rank(a) - rank(b); });
     all.forEach(function (it) {
       if (out.some(function (o) {
-        return o.label.toLowerCase() === it.label.toLowerCase() || (near(o, it) && isExact(o, q) === isExact(it, q));
+        return sameLabel(o.label, it.label) || (near(o, it) && isExact(o, q) === isExact(it, q));
       })) return;
       out.push(it);
     });
@@ -358,9 +470,12 @@ function wrPicked(lat, lng, label) {
     var c = area();
     if (c && c.local && Math.abs(c.lat - it.lat) < 0.7 &&
         Math.abs(c.lng - it.lng) < 0.7 / Math.max(0.2, Math.cos(c.lat * Math.PI / 180))) return true;
-    var town = (it.label.split(',')[1] || '').trim(), typed = tokens(q);
-    var words = tokens(town);
-    return words.length > 0 && words.every(function (w) { return typed.indexOf(w) !== -1; });
+    // a town typed (the last word may be half-typed: "...ave lis" for Lisle)
+    var town = (it.label.split(',')[1] || '').trim(), typed = tokens(q), last = typed[typed.length - 1] || '';
+    var tw = tokens(town);
+    return tw.length > 0 && tw.every(function (w, k) {
+      return typed.indexOf(w) !== -1 || (k === tw.length - 1 && last.length >= 3 && w.indexOf(last) === 0);
+    });
   }
   function show(q, data) {
     items = data; showingRecent = false;
@@ -373,6 +488,20 @@ function wrPicked(lat, lng, label) {
           (!mine.length && hits.length === 1 && hits[0] === data[0]) ? 0 : -1;
     render(q);
     addressHint(q, data);
+    ghostFor();
+    if (sel >= 0) resolve(items[sel]);                // so Enter pins it at once
+    // the top Esri suggestion has no point yet: fetch it (~0.2 s), then decide
+    // again whether it's near enough to highlight and guess
+    var top = data[0];
+    if (top && !isFinite(top.lat) && top.key) resolve(top).then(function (p) {
+      if (!p || items[0] !== top || lastQ !== q) return;
+      top.lat = p.lat; top.lng = p.lng;
+      if (sel < 0 && (isExact(top, q) || continues(top.label, input.value)) && where(top, q) &&
+          !data.some(function (it, k) { return k && isExact(it, q) && where(it, q); })) {
+        sel = 0; render(q); addressHint(q, data);
+      }
+      ghostFor();
+    });
   }
 
   // the area the rider is looking at as a Photon bbox (minLon,minLat,maxLon,maxLat),
@@ -388,6 +517,7 @@ function wrPicked(lat, lng, label) {
     return list.map(function (it) {
       var o = { label: it.label, lat: it.lat, lng: it.lng };
       if (it.recent) o.recent = true;
+      if (it.key) o.key = it.key;
       return o;
     });
   }
@@ -401,12 +531,16 @@ function wrPicked(lat, lng, label) {
     // what to look for near the map: the street part of an address ("12 harbor po" ->
     // "harbor po"; the leading number throws Photon off), else the text itself
     var localQ = addr ? q.replace(/^\s*\d+[a-z]?\s+/i, '') : q;
-    var got = { local: null, photon: null, server: null, census: null };
-    var pending = 2 + (box && localQ.length >= 3 ? 1 : 0);
+    var got = { esri: null, local: null, photon: null, server: null, census: null };
+    var pending = 1;
     spin.hidden = false;
     function arrive(which, data) {
       got[which] = Array.isArray(data) ? data : [];
       pending--;
+      // Esri answers first; the older sources are asked only when it fails, finds
+      // nothing, or lacks a typed house number (then Census may know it)
+      if (which === 'esri' && (!got.esri.length || (addr && addr.core &&
+          !got.esri.some(function (it) { return isExact(it, q); })))) fallback();
       // an address whose house number OSM lacks: hand the nearby street we found to
       // the server, which asks the US Census for that exact number on it
       if (which === 'local' && addr && addr.core) {
@@ -425,7 +559,7 @@ function wrPicked(lat, lng, label) {
             .catch(failed('census'));
         }
       }
-      var merged = clean(merge(q, [recentMatches(q), got.census || [], got.local || [],
+      var merged = clean(merge(q, [recentMatches(q), got.esri || [], got.census || [], got.local || [],
                                    got.server || [], got.photon || []]));
       if (!pending) cache[key] = merged.filter(function (it) { return !it.recent; });
       if (q !== lastQ) return;                         // a newer keystroke owns the list
@@ -442,12 +576,16 @@ function wrPicked(lat, lng, label) {
         .then(function (d) { arrive(which, fromPhoton(d)); })
         .catch(failed(which));
     }
-    photon(q, b ? '&lat=' + b.split(',')[0] + '&lon=' + b.split(',')[1] : '', 'photon');
-    if (box && localQ.length >= 3) photon(localQ, '&bbox=' + box, 'local');
-    fetch('/suggest?q=' + encodeURIComponent(q) + qs, opts)
-      .then(function (r) { return r.ok ? r.json() : []; })
-      .then(function (d) { arrive('server', d); })
-      .catch(failed('server'));
+    function fallback() {
+      pending += 2 + (box && localQ.length >= 3 ? 1 : 0);
+      photon(q, b ? '&lat=' + b.split(',')[0] + '&lon=' + b.split(',')[1] : '', 'photon');
+      if (box && localQ.length >= 3) photon(localQ, '&bbox=' + box, 'local');
+      fetch('/suggest?q=' + encodeURIComponent(q) + qs, opts)
+        .then(function (r) { return r.ok ? r.json() : []; })
+        .then(function (d) { arrive('server', d); })
+        .catch(failed('server'));
+    }
+    esriSuggest(q, opts).then(function (d) { arrive('esri', d); }).catch(failed('esri'));
   }
 
   input.addEventListener('input', function () {
@@ -455,6 +593,7 @@ function wrPicked(lat, lng, label) {
     lastQ = q;
     clearPicked();
     clearTimeout(timer);
+    ghostOff();
     // Skip anything that looks like a lat,lng pair (two numbers split by a comma).
     // House-number addresses ("123 Main St") are NOT skipped.
     if (/^[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?/.test(q)) { close(); spin.hidden = true; return; }
@@ -480,8 +619,9 @@ function wrPicked(lat, lng, label) {
 
   input.addEventListener('keydown', function (e) {
     if (list.hidden || !items.length) return;
-    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, items.length - 1); render(lastQ); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); render(lastQ); }
+    if (ghostOn && (e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey) { e.preventDefault(); choose(0); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, items.length - 1); ghostOff(); render(lastQ); resolve(items[sel]); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); ghostOff(); render(lastQ); resolve(items[sel]); }
     else if (e.key === 'Enter' && sel >= 0) { e.preventDefault(); choose(sel); }
     else if (e.key === 'Escape') { close(); }
   });
