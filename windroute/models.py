@@ -114,6 +114,7 @@ class Candidate:
     label: str = ""             # a name for the route (a club route's own name)
     club_frac: float = 0.0      # club mode: share of the in-town riding on the club's own
                                 # roads (windroute/club.py); 0 outside club mode
+    club_country_frac: float = 0.0  # club mode: share of the country riding on club roads
     good_gravel_frac: float = 0.0  # fraction on confirmed GOOD gravel (OSM quality; Task 3c)
     unrideable_frac: float = 0.0   # fraction on unrideable surface (mud/ground/grade5; OSM only)
     surface_by_source: dict = field(default_factory=dict)  # source name -> unpaved_frac

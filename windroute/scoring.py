@@ -377,6 +377,9 @@ class RouteWeights:
     # Club mode only (windroute/club.py): bonus per share of the in-town riding on the
     # club's roads. 0 here, so plans outside club mode are unchanged.
     w_club: float = 0.0
+    # ... and a smaller bonus per share of the country riding on them ("known fine").
+    # Also 0 here.
+    w_club_country: float = 0.0
 
 
 # grid-farmland ROAD == today's constants (single source of truth, byte-identical).
@@ -608,6 +611,8 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
                          + (w.w_tidy * tidy_penalty))
         if w.w_club:                              # club mode only
             c.total_score += w.w_club * c.club_frac
+        if w.w_club_country:
+            c.total_score += w.w_club_country * c.club_country_frac
 
     return sorted(candidates, key=lambda c: c.total_score, reverse=True)
 

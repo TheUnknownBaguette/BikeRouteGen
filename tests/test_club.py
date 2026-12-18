@@ -287,7 +287,9 @@ def test_library_candidates_filter_and_reverse():
     assert got[1].coords == got[0].coords[::-1]
 
 
-def test_planner_always_offers_a_club_route(monkeypatch):
+def test_planner_does_not_force_a_club_route(monkeypatch):
+    """The club's own rides compete like any route: no pick is reserved for them,
+    and one far off the asked distance isn't offered at all."""
     def fake_generate(lat, lng, target_km, ride_type, api_key, **kw):
         co = _line((lat, lng), 0, 8) + _line((lat, lng), 0, 8)[-2::-1]
         return [Candidate(coords=co, distance_km=16, ascent_m=0, paved_frac=1,
@@ -296,12 +298,38 @@ def test_planner_always_offers_a_club_route(monkeypatch):
     monkeypatch.setattr(planner.engine, "generate_candidates", fake_generate)
     monkeypatch.setattr(planner.engine, "get_wind",
                         lambda *a, **k: Wind(180, 8, 10, "2026-10-19T08:00"))
+    # only the top-ranked route makes the picks: nothing may be added after
+    monkeypatch.setattr(planner.engine, "select_route_options",
+                        lambda ranked, *a, **k: [engine.RouteOption(
+                            ranked[0], "recommended", "Best", [])])
     c = _test_club()
     loop = _line(START, 270, 8) + _line(START, 270, 8)[-2::-1]
-    c.library = [{"name": "Classic", "start": "a", "km": 16.0, "loop": False,
-                  "coords": [list(p) for p in loop], "eles": [], "names": []}]
+    c.library = [{"name": name, "start": "a", "km": km, "loop": False,
+                  "coords": [list(p) for p in loop], "eles": [], "names": []}
+                 for name, km in [("Classic", 16.0), ("Way too long", 24.0)]]
     r = planner.plan_routes("ignored", 10, club=c, club_start="a", api_key="k",
                             fast_roads=False, corrections=False, wind_exposure=False)
-    labels = [o.candidate.label for o in r.options]
-    assert "Classic" in labels
-    assert any("club's own route: Classic" in x for o in r.options for x in o.reasons)
+    labels = [x.label for x in r.ranked]
+    assert "Classic" in labels and "Way too long" not in labels
+    assert len(r.options) == 1
+
+
+def test_country_fraction():
+    """Country riding on club roads is counted apart from the in-town share."""
+    east = _line(START, 90, 12)
+    roads = club.ClubRoads(club.road_cells([{"coords": east}]))
+    assert roads.country_fraction(east, START, 4.0) == pytest.approx(1.0)
+    assert roads.country_fraction(_line(START, 90, 3), START, 4.0) == 0.0   # town only
+    assert roads.country_fraction(_line(START, 200, 12), START, 4.0) == pytest.approx(0.0)
+
+
+def test_country_weight():
+    wind = Wind(270, 10, 15, "2026-10-19T08:00")
+    from dataclasses import replace
+    on, off = _cand(0.0), _cand(0.0)
+    on.club_country_frac = 1.0
+    engine.evaluate([on, off], wind, "road", 10.0)
+    assert on.total_score == off.total_score                 # main site: no effect
+    w = replace(engine.weights_for(None), w_club_country=0.2)
+    engine.evaluate([on, off], wind, "road", 10.0, weights=w)
+    assert on.total_score - off.total_score == pytest.approx(0.2)

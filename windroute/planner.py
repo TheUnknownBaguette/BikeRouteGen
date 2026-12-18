@@ -179,7 +179,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     loop_geom = engine.loop_geom_for(archetype)
     shape_list = engine.shapes_for(archetype, shape_list)
     if club is not None:
-        weights = replace(weights, w_club=club.weight)
+        weights = replace(weights, w_club=club.weight,
+                          w_club_country=club.country_weight)
         mixed = []                                # club loops alternate with the rest
         for s in shape_list:
             mixed += ["club loop", s]
@@ -231,9 +232,10 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         if mine:
             cands += mine
             notes.append(f"club routes: {len(mine)} of the club's own routes from here "
-                         f"fit this distance (loops counted both ways round)")
+                         f"fit this distance (loops counted both ways round), scored "
+                         f"alongside the new routes")
         for c in cands:
-            c.club_frac = club.club_frac(c.coords, club_start)
+            club.score_fields(c, club_start)
     # Service roads / parking lots: one small OSM read along the routes' unnamed
     # stretches, running while the surface + traffic steps below go on.
     service_job = (_background.submit(surface.service_roads_for, cands)
@@ -328,7 +330,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             busy_baseline=busy_baseline, osm_src=osm_src, corr_cache=corr_cache,
             speed_mph=speed_mph, fast_src=fast_src, service_src=service_src,
             ride_type_for_service=ride_type,
-            club_frac=(lambda co: club.club_frac(co, club_start)) if club else None)
+            club_score=(lambda c: club.score_fields(c, club_start)) if club else None)
         if note:
             notes.append(note)
         if classify and cands:                   # refined geometry can shift the floor
@@ -345,12 +347,6 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     else:
         options = engine.select_route_options(ranked, wind, ride_type, target_km,
                                               n_alternatives=n_alternatives)
-    if club is not None and not any(o.candidate.shape == "club route" for o in options):
-        best = next((c for c in ranked if c.shape == "club route"), None)
-        if best is not None:                  # always offer the best of the club's own
-            options.append(engine.RouteOption(
-                best, "alternative", "Club route",
-                engine.scoring._option_reasons(best, wind, ride_type, lead="club")))
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
                       ranked=ranked, options=options, notes=notes, surface_mode=mode,
                       region=region, data_confidence=data_confidence,
@@ -731,7 +727,7 @@ def _set_traffic(c, src):
 def _refine_candidates(cands, ranked, *, api_key, ride_type, wind, target_km,
                        tolerance_km, weights, busy_baseline, osm_src, corr_cache,
                        speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, fast_src=None,
-                       club_frac=None, service_src=None, ride_type_for_service="road"):
+                       club_score=None, service_src=None, ride_type_for_service="road"):
     """Local-search refine the top few candidates in place (work-plan Task 6).
 
     Builds a full-objective `score_fn` — the SAME OSM overlays + corrections + scoring
@@ -759,8 +755,8 @@ def _refine_candidates(cands, ranked, *, api_key, ride_type, wind, target_km,
             _set_service(c, service_src, ride_type_for_service)   # cover counts as 0
         if corr_cache is not None:
             corr_cache.apply(c)
-        if club_frac is not None:
-            c.club_frac = club_frac(c.coords)
+        if club_score is not None:
+            club_score(c)
         engine.evaluate([c], wind, ride_type, target_km, tolerance_km,
                         weights=weights, busy_baseline=busy_baseline,
                         speed_mph=speed_mph)

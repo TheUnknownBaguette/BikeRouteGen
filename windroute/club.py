@@ -5,8 +5,11 @@ the club's library of known-good rides (GPX/TCX files in its folder):
 
 - **Club roads.** Every road those rides use, as a grid of small cells. A route
   earns a bonus (`RouteWeights.w_club`) for the share of its in-town riding on them,
-  so it leaves and re-enters town the way the club does, while the country part is
-  ranked on wind, traffic and surface like any other plan.
+  so it leaves and re-enters town the way the club does, and a smaller one
+  (`w_club_country`) for its country riding on them: "this stretch is known fine".
+- **The club's own rides** are offered as candidates when they're close to the
+  asked distance, and compete with the new routes on the same score: no slot is
+  reserved for them, so a day they're best they win, otherwise a new route does.
 - **Exits.** The usual ways out of town, found by following the rides from each
   start until they spread apart. They seed some candidates (the "club" shape routes
   through an exit's waypoints), because the routing service rarely picks the club's
@@ -40,6 +43,7 @@ EXIT_REACH_KM = 9.0        # ... and followed at most this far to see where they
 EXIT_SHARED_M = 40.0       # rides within this of the typical path are still "together"
 EXIT_MIN_RIDES = 4         # an exit needs at least this many ride legs
 EXIT_WAYPOINTS = 4         # waypoints a club candidate routes through on each exit
+COUNTRY_WEIGHT_DEFAULT = 0.2   # w_club_country: per share of country riding on club roads
 EXIT_MATCH_KM = 1.0        # a rebuilt exit ending this close to an old one is the same exit
 DATA_FILE = "club_data.json"
 
@@ -130,16 +134,28 @@ class ClubRoads:
     def town_fraction(self, coords, center, town_km) -> float:
         """Share of the riding within `town_km` of `center` that's on club roads
         (0 when the route never rides in town)."""
+        return self._fraction(coords, center, town_km, in_town=True)
+
+    def country_fraction(self, coords, center, town_km) -> float:
+        """Share of the riding beyond `town_km` of `center` that's on club roads
+        (0 when the route never leaves town)."""
+        return self._fraction(coords, center, town_km, in_town=False)
+
+    def _fraction(self, coords, center, town_km, in_town) -> float:
         total = club = 0.0
-        for a, b in zip(coords, coords[1:]):
-            mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
-            if _haversine_km(center, mid) > town_km:
-                continue
-            d = _haversine_km(a, b)
+        for d, mid in _segments(coords, center, town_km, in_town):
             total += d
             if self.on_club_road(mid):
                 club += d
         return club / total if total > 0 else 0.0
+
+
+def _segments(coords, center, town_km, in_town):
+    """(length_km, midpoint) of each segment in town (or out of it)."""
+    for a, b in zip(coords, coords[1:]):
+        mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        if (_haversine_km(center, mid) <= town_km) == in_town:
+            yield _haversine_km(a, b), mid
 
 
 # --------------------------------------------------------------------------- #
@@ -283,7 +299,8 @@ def name_exits(exits, pause_s=1.1):
 # The route library: the club's own routes, offered as ready-made candidates
 # --------------------------------------------------------------------------- #
 LIBRARY_START_KM = 0.5     # a route belongs to the start it begins this close to
-LIBRARY_DIST_FRAC = 0.25   # offered when within this share of the asked distance
+LIBRARY_DIST_FRAC = 0.05   # offered within the plan's tolerance (at least this share
+                           # of the asked distance); farther off, a new route is built
 LIBRARY_THIN_M = 5.0       # route lines are simplified to within this many metres
 LIBRARY_LOOP_KM = 0.3      # start and finish this close -> a loop, ridable both ways
 
@@ -449,6 +466,7 @@ class Club:
     roads: ClubRoads = None
     town_km: float = TOWN_KM_DEFAULT
     weight: float = 0.5                    # RouteWeights.w_club in club plans
+    country_weight: float = COUNTRY_WEIGHT_DEFAULT  # RouteWeights.w_club_country
     center: tuple = (0.0, 0.0)
     embed_on: list = field(default_factory=list)   # sites allowed to frame the club page
     website: str = ""                      # the club's own site ("<- Club site" link)
@@ -499,8 +517,17 @@ class Club:
         return out
 
     def club_frac(self, coords, start_id) -> float:
+        return self.roads.town_fraction(coords, self._center(start_id), self.town_km)
+
+    def _center(self, start_id):
         s = self.start(start_id) or self.starts[0]
-        return self.roads.town_fraction(coords, (s["lat"], s["lng"]), self.town_km)
+        return (s["lat"], s["lng"])
+
+    def score_fields(self, c, start_id):
+        """Set the club fields the scorer reads on candidate `c`."""
+        center = self._center(start_id)
+        c.club_frac = self.roads.town_fraction(c.coords, center, self.town_km)
+        c.club_country_frac = self.roads.country_fraction(c.coords, center, self.town_km)
 
 
 def exit_waypoints(path, n=EXIT_WAYPOINTS) -> list:
@@ -535,6 +562,8 @@ def load(path) -> Club:
                 exits=data.get("exits", []), roads=ClubRoads(cells),
                 town_km=float(data.get("town_km", TOWN_KM_DEFAULT)),
                 weight=float(cfg.get("club_road_weight", 0.5)), center=center,
+                country_weight=float(cfg.get("club_country_weight",
+                                             COUNTRY_WEIGHT_DEFAULT)),
                 embed_on=list(cfg.get("embed_on", [])), website=cfg.get("website", ""),
                 theme=cfg.get("theme", ""), route_colors=list(cfg.get("route_colors", [])),
                 candidate_color=cfg.get("candidate_color", ""),
