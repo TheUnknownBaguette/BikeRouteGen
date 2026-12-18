@@ -13,8 +13,10 @@ from ORS_API_KEY, exactly like the CLI.
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hmac
+import json
 import logging
 import math
 import os
@@ -22,6 +24,7 @@ import re
 import threading
 import time
 import uuid
+import zlib
 from collections import defaultdict, deque
 from pathlib import Path
 from urllib.parse import urlencode
@@ -29,6 +32,7 @@ from urllib.parse import urlencode
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from windroute import engine, render, planner, rwgps, cues
+from windroute import workout as workoutmod
 from windroute import club as clubmod
 
 app = Flask(__name__)
@@ -255,6 +259,12 @@ def index():
                            fresh=not request.args.get("edit"))
 
 
+@app.route("/healthz")
+def healthz():
+    """Cheap liveness check for an uptime pinger: no lookups, no templates."""
+    return "ok", 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}
+
+
 @app.route("/about")
 def about():
     return render_template("about.html")
@@ -390,11 +400,106 @@ def plan():
     app.logger.info("plan ok: %d ORS calls (process total %d); %s",
                     result.ors_calls, engine.ors_call_total(), result.timing_line())
 
+    view = build_results(result, unit=unit, ride_type=ride_type,
+                         pace=_clamp(f.get("speed", 17), 3, 40, 17),
+                         distance=_clamp(f.get("distance", 0), 1, 1000, 30), club=club)
+    # "Edit plan" goes back to the form with exactly these inputs.
+    edit_pairs = [("edit", "1")] + list(f.items(multi=True))
+    return render_template(
+        "results.html", label=result.location_label, when_str=view["when_str"],
+        meta=view["meta"], unit=unit, ride_type=ride_type, wind=view["wind"],
+        timeline=view["timeline"], notes=view["notes"], warnings=view["warnings"],
+        routes=view["routes"], payload=view["payload"],
+        edit_url="/?" + urlencode(edit_pairs), rwgps=_rwgps_config())
+
+
+SHARE_SIMPLIFY_M = 4          # keep in step with static/share.js SIMPLIFY_M / VERSION
+SHARE_VERSION = 1
+
+
+def _simplify_idx(coords, tol_m):
+    """Douglas-Peucker on a local metre grid: indices kept (share.js simplifyIdx)."""
+    n = len(coords)
+    if n < 3:
+        return list(range(n))
+    kx = 111320 * math.cos(math.radians(coords[0][0]))
+    ky = 110540
+    xy = [(c[1] * kx, c[0] * ky) for c in coords]
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    stack, tol2 = [(0, n - 1)], tol_m * tol_m
+    while stack:
+        a, b = stack.pop()
+        ax, ay = xy[a]
+        dx, dy = xy[b][0] - ax, xy[b][1] - ay
+        len2 = dx * dx + dy * dy
+        best, bi = -1.0, -1
+        for i in range(a + 1, b):
+            px, py = xy[i][0] - ax, xy[i][1] - ay
+            if len2 == 0:
+                d2 = px * px + py * py
+            else:
+                t = max(0.0, min(1.0, (px * dx + py * dy) / len2))
+                ex, ey = px - t * dx, py - t * dy
+                d2 = ex * ex + ey * ey
+            if d2 > best:
+                best, bi = d2, i
+        if best > tol2:
+            keep[bi] = True
+            stack += [(a, bi), (bi, b)]
+    return [i for i in range(n) if keep[i]]
+
+
+def _deltas(vals, scale):
+    out, prev = [], 0
+    for v in vals:
+        q = int(math.floor(v * scale + 0.5))           # JS Math.round
+        out.append(q - prev)
+        prev = q
+    return out
+
+
+def share_fragment(payload, selected=0) -> str:
+    """The `#fragment` of a /share link for a results payload (picks + `selected`),
+    exactly as static/share.js `encode` builds it, so links made server-side (the
+    MCP tools) open on the same page."""
+    routes = [r for r in payload["routes"] if r["pick"] or r["id"] == selected]
+    ids = [r["id"] for r in routes]
+    packed_routes = []
+    for r in routes:
+        idx = _simplify_idx(r["coords"], SHARE_SIMPLIFY_M)
+        lat = [r["coords"][i][0] for i in idx]
+        lng = [r["coords"][i][1] for i in idx]
+        ele = ([r["eles"][i] for i in idx]
+               if r.get("eles") and len(r["eles"]) == len(r["coords"]) else [])
+        packed_routes.append({"c": r["card"], "co": r["color"], "t": r["title"],
+                              "m": r["meta"], "pk": 1 if r["pick"] else 0,
+                              "la": _deltas(lat, 1e5), "ln": _deltas(lng, 1e5),
+                              "el": _deltas(ele, 1)})
+    packed = {"v": SHARE_VERSION, "u": payload["unit"], "rt": payload["ride_type"],
+              "p": payload["plan"], "f": payload["field"],
+              "s": ids.index(selected) if selected in ids else 0, "r": packed_routes}
+    raw = json.dumps(packed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    z = zlib.compressobj(9, zlib.DEFLATED, -15)        # deflate-raw, like the browser's
+    data = z.compress(raw) + z.flush()
+    return "z" + base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def workout_waypoints(fit, workout):
+    """GPX waypoints for a workout's effort starts/ends ([] without one)."""
+    return [(q["lat"], q["lng"], q["text"].split(":")[0], q["text"])
+            for q in workoutmod.effort_course_points(fit, workout)]
+
+
+def build_results(result, *, unit, ride_type, pace, distance, club=None, token=None):
+    """Everything a results view needs from a `PlanResult`: one card per ranked route
+    (options first), their GPX/TCX files in static/out (named `<token>-<i>`), and the
+    page payload the map and share links read. Shared by the web page and the MCP
+    tools so both describe a plan the same way."""
     _sweep_old_files()
-    token = uuid.uuid4().hex[:8]
+    token = token or uuid.uuid4().hex[:8]
     per_unit = 1.0 if unit == "km" else 1.0 / 1.609344
     wind = result.wind
-    pace = _clamp(f.get("speed", 17), 3, 40, 17)
     when_str = f"{result.when:%a %b} {result.when.day}, {_clock(result.when)}"
 
     # Every ranked candidate gets a card, a map line and a GPX: the recommended +
@@ -421,9 +526,12 @@ def plan():
         base = OUT_DIR / f"{token}-{i}"
         dist_num = f"{c.distance_km * per_unit:.1f}"
         title = f"{dist_num} {unit} {ride_type} {c.shape} - {headline}"
-        render.write_gpx(c.coords, str(base.with_suffix(".gpx")), name=title)
-        # A TCX twin with turn cues: what "Send to Ride with GPS" uploads.
-        cue_list = cues.make_cues(c.coords, c.road_names)
+        fit = c.workout_fit if result.workout is not None else None
+        render.write_gpx(c.coords, str(base.with_suffix(".gpx")), name=title,
+                         waypoints=workout_waypoints(fit, result.workout))
+        # A TCX twin with turn cues (+ a workout's effort points): what "Send to
+        # Ride with GPS" uploads.
+        cue_list = workoutmod.merged_cues(c, fit, result.workout)
         if cue_list:
             base.with_suffix(".tcx").write_bytes(cues.tcx_bytes(
                 c.coords, c.eles, cue_list, name=title, start=result.when,
@@ -469,9 +577,7 @@ def plan():
             "card": {k: card[k] for k in SHARED_CARD_FIELDS},
         })
 
-    # "Edit plan" goes back to the form with exactly these inputs.
-    edit_pairs = [("edit", "1")] + list(f.items(multi=True))
-    dist = _clamp(f.get("distance", 0), 1, 1000, 30)
+    dist = distance
     meta = (f"{dist:g} {unit} {ride_type} · "
             f"{pace:g} {'km/h' if unit == 'km' else 'mph'} pace")
     # an approximate start is a warning the rider must see, not a collapsed note
@@ -495,12 +601,9 @@ def plan():
         "field": _field_json(wind),
         "routes": map_routes,
     }
-    return render_template(
-        "results.html", label=result.location_label, when_str=when_str,
-        meta=meta, unit=unit, ride_type=ride_type, wind=wind_ctx,
-        timeline=timeline, notes=notes, warnings=warnings, routes=routes,
-        payload=payload, edit_url="/?" + urlencode(edit_pairs),
-        rwgps=_rwgps_config())
+    return {"token": token, "order": order, "routes": routes, "payload": payload,
+            "notes": notes, "warnings": warnings, "wind": wind_ctx,
+            "timeline": timeline, "when_str": when_str, "meta": meta}
 
 
 @app.route("/share")
@@ -593,6 +696,33 @@ def _rwgps_config():
     return (creds.api_key, creds.auth_token, phrase) if creds.ok else None
 
 
+class RwgpsSendError(RuntimeError):
+    """A Ride with GPS upload failed; the message is safe to show."""
+
+
+def send_to_rwgps(data: bytes, name: str, desc: str, filename: str, cfg=None) -> dict:
+    """Upload a GPX/TCX to the projects Ride with GPS account: {"url", "note"}.
+    Raises RwgpsSendError with a rider-readable message. Used by /rwgps/send and the
+    MCP `send_to_rwgps` tool."""
+    cfg = cfg or _rwgps_config()
+    if cfg is None:
+        raise RwgpsSendError("Sending to Ride with GPS isn't set up on this site.")
+    api_key, auth_token = cfg[0], cfg[1]
+    try:
+        return rwgps.send_route(api_key, auth_token, data, name, desc, filename=filename)
+    except rwgps.RwgpsError as exc:
+        app.logger.warning("rwgps send failed: %s", exc)
+        msg = str(exc)
+        if "HTTP 401" in msg or "HTTP 403" in msg:
+            msg = "Ride with GPS refused the saved login. The auth token may need renewing."
+        elif "HTTP" in msg:
+            msg = "Ride with GPS returned an error. Try again in a bit."
+        raise RwgpsSendError(msg[:300]) from None
+    except Exception:
+        app.logger.exception("rwgps send failed")
+        raise RwgpsSendError("Couldn't reach Ride with GPS. Try again in a bit.") from None
+
+
 @app.route("/rwgps/send", methods=["POST"])
 def rwgps_send():
     """Upload one generated GPX to the owner's Ride with GPS account."""
@@ -621,19 +751,9 @@ def rwgps_send():
     name = str(body.get("name", "")).strip()[:120] or "windroute route"
     desc = str(body.get("description", "")).strip()[:2000]
     try:
-        route = rwgps.send_route(api_key, auth_token, path.read_bytes(), name, desc,
-                                 filename=filename)
-    except rwgps.RwgpsError as exc:
-        app.logger.warning("rwgps send failed: %s", exc)
-        msg = str(exc)
-        if "HTTP 401" in msg or "HTTP 403" in msg:
-            msg = "Ride with GPS refused the saved login. The auth token may need renewing."
-        elif "HTTP" in msg:
-            msg = "Ride with GPS returned an error. Try again in a bit."
-        return jsonify(error=msg[:300]), 502
-    except Exception:
-        app.logger.exception("rwgps send failed")
-        return jsonify(error="Couldn't reach Ride with GPS. Try again in a bit."), 502
+        route = send_to_rwgps(path.read_bytes(), name, desc, filename, cfg)
+    except RwgpsSendError as exc:
+        return jsonify(error=str(exc)), 502
     _rwgps_sent[gpx] = route["url"]
     return jsonify(url=route["url"], note=route.get("note", ""))
 

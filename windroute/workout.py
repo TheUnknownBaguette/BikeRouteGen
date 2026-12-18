@@ -484,9 +484,20 @@ _TOKEN = re.compile(r"^(\d+(\.\d+)?(s|m|h|km|mi|%|w|rpm|x|bpm)|z\d|\d+x)$", re.I
 _SAFE = re.compile(r"[^A-Za-z0-9 .'/&-]")
 
 
+_COUNTY = re.compile(r"\b(County Road|County Rd|County Highway|Co Rd|Co Hwy)\b", re.I)
+_GRID = re.compile(r"\b(\d{2,5}) (North|South|East|West|N|S|E|W)\b")
+
+
+def short_road(name: str) -> str:
+    """'County Road 1200 East' -> 'CR 1200E' (how riders write section-line roads)."""
+    s = _COUNTY.sub("CR", shown(name or ""))
+    return _GRID.sub(lambda m: m.group(1) + m.group(2)[0].upper(), s)
+
+
 def clean_name(name: str, limit: int = 28) -> str:
-    """A road name safe for an Intervals step label (no target-like tokens)."""
-    words = [w for w in shown(name or "").split() if not _TOKEN.match(w.strip("(),;:"))]
+    """A road name safe for an Intervals step label (no target-like tokens), with
+    county grid roads shortened ('CR 1200E')."""
+    words = [w for w in short_road(name).split() if not _TOKEN.match(w.strip("(),;:"))]
     words = [w for w in _SAFE.sub(" ", " ".join(words)).split() if not _TOKEN.match(w)]
     return " ".join(words)[:limit].strip()
 
@@ -579,7 +590,7 @@ def step_line(label, km, pct, cadence=None) -> str:
 def _effort_line(pl: Placement) -> str:
     road = clean_name(pl.road, 40) or "the unnamed road"
     return (f"{pl.label}: {pl.direction} on {road} (~km {pl.start_km:.0f}) "
-            f"until {_clean_header(pl.until)}.")
+            f"until {_clean_header(short_road(pl.until))}.")
 
 
 def _clean_header(text: str) -> str:
@@ -643,3 +654,24 @@ def merged_cues(c: Candidate, fit: WorkoutFit | None, workout: Workout | None) -
 def route_length_km(c: Candidate) -> float:
     """Length along the line the course file carries (what the steps add up to)."""
     return _polyline_km(c.coords)
+
+
+WIND_SIDE_COS = 0.38          # |headwind| / wind above this = head- or tailwind (map's cutoff)
+
+
+def wind_shares(c: Candidate, wind: Wind, speed_mph: float) -> dict:
+    """Share of the route ridden into a headwind / with a tailwind (the rest is
+    crosswind or calm), by the same rule as the map's wind badges."""
+    p = route_profile(c, wind, speed_mph)
+    head = tail = 0.0
+    for k in range(len(p.pts) - 1):
+        d = p.km[k + 1] - p.km[k]
+        if p.met[k] < CALM_MPH:
+            continue
+        r = p.raw[k] / p.met[k]
+        if r > WIND_SIDE_COS:
+            head += d
+        elif r < -WIND_SIDE_COS:
+            tail += d
+    total = max(p.km[-1], 1e-6)
+    return {"headwind_pct": round(100 * head / total), "tailwind_pct": round(100 * tail / total)}

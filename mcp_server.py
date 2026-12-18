@@ -1,0 +1,482 @@
+"""MCP front-end: BikeRouteGen as tools Claude can call (a claude.ai custom connector).
+
+A thin layer like `webapp.py`: every plan goes through `planner.plan_routes`, and a
+plan is described with the same `webapp.build_results` the web page uses (cards,
+GPX/TCX files, share-link payload). `asgi.py` mounts this at `/mcp/<MCP_SECRET>`
+(Streamable HTTP) next to the Flask site.
+
+Tools: plan_route (+ get_plan to poll a slow one), get_route_file, send_to_rwgps,
+get_wind, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
+linked (share link, /download/ file URLs) instead.
+
+Guards: the secret URL is the auth (OAuth is the later upgrade); plan_route and
+send_to_rwgps go through the web app's rate limit and the site-wide ORS cap, so a
+leaked URL can't drain the routing key. Plans live in memory for PLAN_TTL_S.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from dateutil import parser as dateparser
+from pydantic import BaseModel, Field
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+
+import webapp
+from windroute import cues, engine, planner, render
+from windroute import wind as windmod
+from windroute import workout as workoutmod
+
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://bikeroutegen.onrender.com").rstrip("/")
+MIN_SECRET_LEN = 32
+PLAN_WAIT_S = float(os.environ.get("MCP_PLAN_WAIT_S", "20"))   # then return a job id
+PLAN_TTL_S = 6 * 3600
+PLAN_MAX = 40
+INLINE_MAX_BYTES = 300_000
+CLUB_JSON = Path(__file__).parent / "club" / "club.json"
+
+_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="mcp-plan")
+_lock = threading.Lock()
+_plans: dict[str, dict] = {}        # plan id -> {"future", "created", "inputs", "view", ...}
+
+
+def secret_ok(secret: str | None) -> bool:
+    """A secret long and plain enough to be the whole auth (and a URL path part)."""
+    return bool(secret) and len(secret) >= MIN_SECRET_LEN and secret.replace("-", "").replace(
+        "_", "").isalnum()
+
+
+def transport_security() -> TransportSecuritySettings:
+    """Host / Origin checks for the MCP endpoint (env-overridable lists)."""
+    hosts = os.environ.get("MCP_ALLOWED_HOSTS",
+                           "bikeroutegen.onrender.com,localhost:*,127.0.0.1:*")
+    origins = os.environ.get("MCP_ALLOWED_ORIGINS",
+                             "https://claude.ai,https://www.claude.ai,https://claude.com,"
+                             "https://www.claude.com,http://localhost:*,http://127.0.0.1:*")
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[h.strip() for h in hosts.split(",") if h.strip()],
+        allowed_origins=[o.strip() for o in origins.split(",") if o.strip()])
+
+
+# --------------------------------------------------------------------------- #
+# Saved starts: the club's starts (public, in the repo) + private ones from env
+# --------------------------------------------------------------------------- #
+def saved_starts() -> list:
+    """[{name, short, lat, lng, source}]. The club's starts come from club/club.json;
+    personal ones (a home address) from MCP_SAVED_STARTS on the host, never the repo:
+    JSON `[{"name": "Home", "lat": .., "lng": ..}]` or `Home=41.5,-87.8;Work=...`."""
+    out = []
+    try:
+        club = json.loads(CLUB_JSON.read_text(encoding="utf-8"))
+        for s in club.get("starts", []):
+            out.append({"name": s["name"], "short": s.get("short", ""), "lat": s["lat"],
+                        "lng": s["lng"], "source": club.get("name", "club")})
+    except (OSError, ValueError, KeyError):
+        pass
+    raw = os.environ.get("MCP_SAVED_STARTS", "").strip()
+    if raw:
+        try:
+            items = json.loads(raw) if raw.startswith("[") else [
+                {"name": k.strip(), "lat": v.split(",")[0], "lng": v.split(",")[1]}
+                for k, v in (part.split("=", 1) for part in raw.split(";") if "=" in part)]
+            for s in items:
+                out.append({"name": str(s["name"]), "short": str(s.get("short", "")),
+                            "lat": float(s["lat"]), "lng": float(s["lng"]),
+                            "source": "saved"})
+        except (ValueError, KeyError, IndexError, TypeError):
+            webapp.app.logger.warning("MCP_SAVED_STARTS is not valid; ignored")
+    return out
+
+
+def find_start(text: str) -> dict | None:
+    """A saved start matching `text` (name / short name, case-insensitive; then a
+    unique substring match), or None."""
+    t = text.strip().lower()
+    starts = saved_starts()
+    for s in starts:
+        if t in (s["name"].lower(), s["short"].lower()):
+            return s
+    hits = [s for s in starts if t and (t in s["name"].lower() or s["name"].lower() in t)]
+    return hits[0] if len(hits) == 1 else None
+
+
+# --------------------------------------------------------------------------- #
+# Plan jobs
+# --------------------------------------------------------------------------- #
+def _sweep_plans():
+    now = time.time()
+    with _lock:
+        for k in [k for k, j in _plans.items() if now - j["created"] > PLAN_TTL_S]:
+            _plans.pop(k, None)
+        while len(_plans) > PLAN_MAX:
+            _plans.pop(min(_plans, key=lambda k: _plans[k]["created"]))
+
+
+def _run_plan(plan_id: str, inputs: dict) -> dict:
+    """The background job: plan, then build files + cards like the web page."""
+    result = planner.plan_routes(
+        location=inputs["location"], location_label=inputs["label"],
+        distance=inputs["distance"], unit=inputs["unit"], start=inputs["start"],
+        ride_type=inputs["ride_type"], shapes=inputs["shapes"],
+        ride_area=inputs["ride_area"], tolerance=inputs["tolerance"],
+        speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
+        workout=inputs["workout"])
+    webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
+                           result.ors_calls, engine.ors_call_total(), result.timing_line())
+    view = webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],
+                                pace=inputs["pace"], distance=inputs["distance"],
+                                token=plan_id)
+    return {"result": result, "view": view}
+
+
+def _job(plan_id: str) -> dict | None:
+    _sweep_plans()
+    with _lock:
+        return _plans.get(plan_id)
+
+
+def _status(plan_id: str, job: dict) -> dict:
+    """The tool answer for a job: running / error / the plan summary."""
+    fut = job["future"]
+    if not fut.done():
+        return {"plan_id": plan_id, "status": "running",
+                "message": "Still planning (outside services can be slow). "
+                           "Call get_plan with this plan_id in about 10-15 seconds."}
+    exc = fut.exception()
+    if exc is not None:
+        if isinstance(exc, (ValueError, RuntimeError)):
+            msg = str(exc)[:300]
+        else:
+            webapp.app.logger.error("mcp plan failed: %r", exc)
+            msg = ("Something went wrong building that plan; the routing or weather "
+                   "service may be unavailable. Try again shortly.")
+        return {"plan_id": plan_id, "status": "error", "error": msg}
+    if "summary" not in job:
+        job["summary"] = _summary(plan_id, job)
+    return job["summary"]
+
+
+def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> dict:
+    unit = inputs["unit"]
+    wk = result.workout
+    fit = c.workout_fit if wk is not None else None
+    d = {
+        "option": i, "role": opt_card["role"], "headline": opt_card["headline"],
+        "shape": c.shape,
+        "distance_mi": round(c.distance_km / 1.609344, 1),
+        "distance_km": round(c.distance_km, 1),
+        "elevation_gain_m": round(c.ascent_m), "elevation_gain_ft": round(c.ascent_m * 3.281),
+        "est_time": opt_card["ride_time"],
+        "wind": {"summary": opt_card["wind_line"], "verdict": opt_card["verdict"],
+                 **(workoutmod.wind_shares(c, result.wind, result.speed_mph)
+                    if result.wind.known else {})},
+        "notes": opt_card["reasons"],
+        "busy_road_pct": round(opt_card["hwy_pct"]),
+        "gravel_pct": round(opt_card["gravel_pct"]),
+        "bike_lane_pct": round(opt_card["lane_pct"]),
+        "turns": opt_card["turns"],
+    }
+    if wk is not None and wk.efforts:
+        d["workout_fits"] = bool(fit and fit.fits)
+        if fit and not fit.fits:
+            d["workout_note"] = fit.note
+        d["efforts"] = [p.to_dict() for p in fit.placements] if fit and fit.fits else []
+    d["intervals_workout"] = workoutmod.intervals_text(
+        c, result.wind, wk, result.speed_mph, route_name=opt_card["rw_name"],
+        route_link=inputs.get("rwgps", {}).get(i, ""), start_name=result.location_label)
+    if unit == "km":
+        d.pop("distance_mi")
+    return d
+
+
+def _summary(plan_id: str, job: dict) -> dict:
+    out = job["future"].result()
+    result, view, inputs = out["result"], out["view"], job["inputs"]
+    share_url = f"{PUBLIC_URL}/share#{webapp.share_fragment(view['payload'], selected=0)}"
+    n_opts = len(result.options)
+    options = [_option_dict(i, view["routes"][i], view["order"][i], result, inputs, share_url)
+               for i in range(n_opts)]
+    w = view["wind"]
+    return {
+        "plan_id": plan_id, "status": "done",
+        "start": result.location_label, "when": view["when_str"],
+        "pace_mph": round(result.speed_mph, 1), "ride_type": inputs["ride_type"],
+        "wind_at_start": ({"from": w["from"], "from_deg": w["deg"], "mph": w["mph"],
+                           "gust_mph": w["gust"], "time": w["when"]}
+                          if w["known"] else None),
+        "notes": view["warnings"] + view["notes"],
+        "share_url": share_url,
+        "options": options,
+        "files": "get_route_file(plan_id, option, format) gives a GPX/TCX download link "
+                 "(effort start/end course points included).",
+    }
+
+
+def _parse_start_time(text: str | None) -> str:
+    """ISO / free text -> the planner's naive local time string ('now' if empty)."""
+    if not text or str(text).strip().lower() == "now":
+        return "now"
+    t = dateparser.parse(str(text))
+    return t.replace(tzinfo=None).isoformat(timespec="minutes")   # already local wall time
+
+
+# --------------------------------------------------------------------------- #
+# Tool input models
+# --------------------------------------------------------------------------- #
+class EffortIn(BaseModel):
+    label: str = Field(description='Name shown on the workout and the head unit, e.g. "Tempo 1".')
+    duration_min: float = Field(gt=0, le=180, description="Effort length in minutes.")
+    target_pct_ftp: list[float] = Field(
+        min_length=1, max_length=2, description="Power target as % of FTP, [low, high], e.g. [78, 83].")
+    prefer: Literal["headwind", "any", "climb", "flat"] = Field(
+        "headwind", description="Where to put it: into the headwind (default), anywhere straight, "
+                                "on a climb, or on flat road.")
+    cadence_rpm: int | None = Field(None, description="Optional cadence target for the step.")
+
+
+class WorkoutIn(BaseModel):
+    efforts: list[EffortIn] = Field(
+        default_factory=list, description="Efforts in riding order. Empty = an endurance (Z2) ride.")
+    warmup_min: float = Field(15, ge=0, description="No effort starts before this many minutes.")
+    min_gap_min: float = Field(8, ge=0, description="Easy riding between efforts, minutes.")
+    ftp_w: float | None = Field(None, description="FTP in watts (informational).")
+
+
+# --------------------------------------------------------------------------- #
+# Server + tools
+# --------------------------------------------------------------------------- #
+mcp = MCPServer(
+    "BikeRouteGen",
+    instructions=(
+        "Wind-smart cycling routes. plan_route returns a recommended route + alternatives "
+        "for a start, distance and start time, ridden into the wind while fresh with the "
+        "tailwind home. Pass a workout to place structured efforts (e.g. tempo into the "
+        "headwind) on the route and get an Intervals.icu workout with distance-based steps "
+        "matched to it. Plans take 5-40 s: if plan_route says status 'running', call "
+        "get_plan with its plan_id. Use get_wind to decide indoor vs outdoor cheaply."),
+)
+
+
+@mcp.tool(description=(
+    "Plan a wind-smart bike route. Returns plan_id and, for the recommended route and each "
+    "alternative: distance, elevation, est. time, wind summary (headwind/tailwind share), "
+    "road notes, effort placements (when a workout is given), an Intervals.icu workout "
+    "text with distance steps that add up to the route, and a share link to view it on a "
+    "map. If the answer has status 'running', call get_plan(plan_id) in ~10-15 s."))
+def plan_route(
+    start: Annotated[str, Field(description="Saved start name (see list_saved_starts), "
+                                            "an address, or 'lat,lng'.")],
+    distance: Annotated[float, Field(gt=0, le=155, description="Ride distance in `unit`.")],
+    unit: Annotated[Literal["mi", "km"], Field(description="Distance unit.")] = "mi",
+    start_time: Annotated[str | None, Field(description="Local start time, ISO "
+                                            "(e.g. 2026-12-19T09:00), or omit for now.")] = None,
+    pace_mph: Annotated[float, Field(ge=5, le=30, description="Still-air average speed "
+                                     "in mph (headwinds slow it, tailwinds speed it).")] = 17.0,
+    ride_type: Annotated[Literal["road", "gravel", "mixed"],
+                         Field(description="Surface preference.")] = "road",
+    shapes: Annotated[list[Literal["loop", "lollipop", "rectangle", "out-and-back"]] | None,
+                      Field(description="Route shapes to try (default loop, lollipop, "
+                                        "rectangle).")] = None,
+    ride_area: Annotated[str | None, Field(description="Ride out to quiet country first: "
+                                           "'auto', a place, or a compass direction.")] = None,
+    direction: Annotated[str | None, Field(description="Compass direction to head for "
+                                           "(e.g. 'south'); same as ride_area=<direction>.")] = None,
+    tolerance: Annotated[float, Field(ge=0, le=20, description="Free distance band in "
+                                      "`unit` (no penalty within it).")] = 3.0,
+    workout: Annotated[WorkoutIn | None, Field(description="Structured efforts to fit "
+                                               "onto the route.")] = None,
+) -> dict[str, Any]:
+    saved = find_start(start)
+    if saved is not None:
+        location, label = f"{saved['lat']},{saved['lng']}", saved["name"]
+    else:
+        location, label = start.strip(), None
+    if not location:
+        return {"status": "error", "error": "start is empty"}
+    wk = workout.model_dump() if workout is not None else None
+    try:
+        workoutmod.parse_workout(wk)                       # bad input: answer now
+        when = _parse_start_time(start_time)
+    except (ValueError, OverflowError) as exc:
+        return {"status": "error", "error": str(exc)[:300]}
+    if webapp._rate_limited("mcp"):
+        return {"status": "error", "error": "Too many plans in a short time; wait a few "
+                                            "minutes and try again."}
+    if webapp._site_quota_spent():
+        return {"status": "error", "error": "The site has used today's share of its free "
+                                            "routing allowance; try again later."}
+    pace = pace_mph if unit == "mi" else pace_mph * 1.609344   # planner reads `unit`s/h
+    inputs = {"location": location, "label": label, "distance": distance, "unit": unit,
+              "start": when, "ride_type": ride_type,
+              "shapes": shapes or ["loop", "lollipop", "rectangle"],
+              "ride_area": ride_area or direction or None, "tolerance": tolerance,
+              "pace": pace, "workout": wk, "rwgps": {}}
+    plan_id = uuid.uuid4().hex[:8]
+    job = {"future": _executor.submit(_run_plan, plan_id, inputs), "created": time.time(),
+           "inputs": inputs}
+    with _lock:
+        _plans[plan_id] = job
+    _sweep_plans()
+    try:
+        job["future"].result(timeout=PLAN_WAIT_S)
+    except concurrent.futures.TimeoutError:
+        pass
+    except Exception:
+        pass                                               # reported by _status
+    return _status(plan_id, job)
+
+
+@mcp.tool(description="The result of a plan_route call that answered status 'running' "
+                      "(or any recent plan). Plans are kept for 6 hours.")
+def get_plan(plan_id: Annotated[str, Field(description="plan_id from plan_route.")]) -> dict[str, Any]:
+    job = _job(plan_id)
+    if job is None:
+        return {"status": "error", "error": "Unknown or expired plan_id; plan again."}
+    return _status(plan_id, job)
+
+
+def _option(plan_id: str, option: int):
+    """(job, result, view, candidate, card) for a finished plan's option, or an error dict."""
+    job = _job(plan_id)
+    if job is None:
+        return {"status": "error", "error": "Unknown or expired plan_id; plan again."}
+    st = _status(plan_id, job)
+    if st.get("status") != "done":
+        return st
+    out = job["future"].result()
+    result, view = out["result"], out["view"]
+    if not 0 <= option < len(result.options):
+        return {"status": "error", "error": f"option must be 0-{len(result.options) - 1}"}
+    return job, result, view, view["order"][option], view["routes"][option]
+
+
+def _course_bytes(result, c, card, fmt: str, inputs) -> bytes:
+    fit = c.workout_fit if result.workout is not None else None
+    title = card["rw_name"]
+    if fmt == "gpx":
+        return render.gpx_text(c.coords, title,
+                               webapp.workout_waypoints(fit, result.workout)).encode("utf-8")
+    pace = inputs["pace"]
+    return cues.tcx_bytes(c.coords, c.eles, workoutmod.merged_cues(c, fit, result.workout),
+                          name=title, start=result.when,
+                          speed_kmh=pace if inputs["unit"] == "km" else pace * 1.609344)
+
+
+@mcp.tool(description="A planned route as a GPX or TCX course file, with course points at "
+                      "each workout effort's start and end (TCX also carries turn cues). "
+                      "Returns a download URL on this server (valid ~1 hour); set inline "
+                      "to also get the file text.")
+def get_route_file(
+    plan_id: Annotated[str, Field(description="plan_id from plan_route.")],
+    option: Annotated[int, Field(ge=0, description="0 = recommended, 1+ = alternatives.")] = 0,
+    format: Annotated[Literal["gpx", "tcx"], Field(description="File format.")] = "tcx",
+    inline: Annotated[bool, Field(description="Also return the file's text.")] = False,
+) -> dict[str, Any]:
+    got = _option(plan_id, option)
+    if isinstance(got, dict):
+        return got
+    job, result, view, c, card = got
+    data = _course_bytes(result, c, card, format, job["inputs"])
+    name = f"{plan_id}-{option}.{format}"
+    (webapp.OUT_DIR / name).write_bytes(data)
+    out = {"url": f"{PUBLIC_URL}/download/{name}",
+           "filename": card["dlname"].rsplit(".", 1)[0] + "." + format,
+           "bytes": len(data), "expires_in_min": webapp.MAX_AGE_S // 60}
+    if inline:
+        out["content"] = (data.decode("utf-8") if len(data) <= INLINE_MAX_BYTES
+                          else None)
+        if out["content"] is None:
+            out["note"] = "File too large to inline; use the URL."
+    return out
+
+
+@mcp.tool(description="Upload a planned route (TCX with turn cues and effort course points) "
+                      "to the Ride with GPS projects account and return its route URL, plus "
+                      "the Intervals.icu workout text with that link. Only works when the "
+                      "site has Ride with GPS set up.")
+def send_to_rwgps(
+    plan_id: Annotated[str, Field(description="plan_id from plan_route.")],
+    option: Annotated[int, Field(ge=0, description="0 = recommended, 1+ = alternatives.")] = 0,
+) -> dict[str, Any]:
+    if webapp._rwgps_config() is None:
+        return {"status": "error", "error": "Ride with GPS isn't set up on this site "
+                                            "(RWGPS_API_KEY / RWGPS_AUTH_TOKEN)."}
+    got = _option(plan_id, option)
+    if isinstance(got, dict):
+        return got
+    job, result, view, c, card = got
+    inputs = job["inputs"]
+    url = inputs["rwgps"].get(option)
+    note = ""
+    if not url:
+        if webapp._rate_limited("mcp-rwgps"):
+            return {"status": "error", "error": "Too many uploads; wait a few minutes."}
+        try:
+            route = webapp.send_to_rwgps(_course_bytes(result, c, card, "tcx", inputs),
+                                         card["rw_name"], card["rw_desc"],
+                                         card["dlname"].rsplit(".", 1)[0] + ".tcx")
+        except webapp.RwgpsSendError as exc:
+            return {"status": "error", "error": str(exc)}
+        url, note = route["url"], route.get("note", "")
+        inputs["rwgps"][option] = url
+        job.pop("summary", None)                       # summaries now carry the link
+    out = {"url": url,
+           "intervals_workout": workoutmod.intervals_text(
+               c, result.wind, result.workout, result.speed_mph,
+               route_name=card["rw_name"], route_link=url.replace("https://", ""),
+               start_name=result.location_label)}
+    if note:
+        out["note"] = note
+    return out
+
+
+@mcp.tool(description="Hourly wind forecast at a point (speed, gusts, direction it blows "
+                      "FROM) from a start time, to decide indoor vs outdoor or the best hour "
+                      "without planning a route.")
+def get_wind(
+    lat: Annotated[float | None, Field(ge=-90, le=90, description="Latitude.")] = None,
+    lng: Annotated[float | None, Field(ge=-180, le=180, description="Longitude.")] = None,
+    start: Annotated[str | None, Field(description="Or a saved start name instead of "
+                                       "lat/lng.")] = None,
+    start_time: Annotated[str | None, Field(description="Local start time, ISO; omit "
+                                            "for now.")] = None,
+    hours: Annotated[int, Field(ge=1, le=24, description="Hours to cover.")] = 6,
+) -> dict[str, Any]:
+    if start:
+        s = find_start(start)
+        if s is None:
+            return {"status": "error", "error": f"No saved start matches {start!r}."}
+        lat, lng = s["lat"], s["lng"]
+    if lat is None or lng is None:
+        return {"status": "error", "error": "Give lat and lng, or a saved start name."}
+    try:
+        when_s = _parse_start_time(start_time)
+    except (ValueError, OverflowError) as exc:
+        return {"status": "error", "error": str(exc)[:200]}
+    import datetime as dt
+    when = (dt.datetime.now() if when_s == "now" else dt.datetime.fromisoformat(when_s))
+    rows = windmod.hourly_forecast(lat, lng, when, hours)
+    if not rows:
+        return {"status": "error", "error": "Couldn't fetch a wind forecast for that "
+                                            "place and time."}
+    for r in rows:
+        r["from"] = engine.compass_label(r["from_deg"])
+    return {"lat": round(lat, 4), "lng": round(lng, 4), "units": "mph, local time",
+            "hourly": rows}
+
+
+@mcp.tool(description="Saved start points usable as plan_route's `start` (the club's starts "
+                      "plus the rider's own).")
+def list_saved_starts() -> dict[str, Any]:
+    return {"starts": [{"name": s["name"], "short": s["short"] or None,
+                        "lat": s["lat"], "lng": s["lng"], "source": s["source"]}
+                       for s in saved_starts()]}

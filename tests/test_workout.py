@@ -168,6 +168,8 @@ def test_workout_text_matches_the_owner_style():
 
 def test_road_names_that_look_like_targets_are_cleaned():
     assert workout.clean_name("CR 900N") == "CR 900N"
+    assert workout.clean_name("County Road 1200 East") == "CR 1200E"
+    assert workout.clean_name("County Road 300 N") == "CR 300N"
     assert workout.clean_name("US 45") == "US 45"
     assert workout.clean_name("5km Rd") == "Rd"
     assert workout.clean_name("Old 90% Trail (east)") == "Old Trail east"
