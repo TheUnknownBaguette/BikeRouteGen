@@ -202,6 +202,13 @@ function wrPicked(lat, lng, label) {
     if (r && isFinite(r.lat) && isFinite(r.lng)) return { lat: +r.lat, lng: +r.lng, local: true };
     return c ? { lat: c.lat, lng: c.lng, local: false } : null;
   }
+  // your recent starts that match what's typed so far: shown at once, on top
+  function recentMatches(q) {
+    var toks = tokens(q);
+    if (!toks.length) return [];
+    return loadRecent().filter(function (r) { return r && r.label && matches(r.label, toks); })
+      .map(function (r) { return { label: r.label, lat: +r.lat, lng: +r.lng, recent: true }; });
+  }
   function bias() {
     var a = area();
     return a ? a.lat.toFixed(1) + ',' + a.lng.toFixed(1) : '';
@@ -259,6 +266,12 @@ function wrPicked(lat, lng, label) {
       var li = document.createElement('li');
       li.setAttribute('role', 'option');
       li.appendChild(labelNode(it.label, toks));
+      if (it.recent && !showingRecent) {
+        var tag = document.createElement('span');
+        tag.className = 'ac-tag';
+        tag.textContent = 'recent';
+        li.appendChild(tag);
+      }
       if (i === sel) { li.className = 'sel'; li.setAttribute('aria-selected', 'true'); }
       li.addEventListener('mousedown', function (e) { e.preventDefault(); choose(i); });
       list.appendChild(li);
@@ -361,7 +374,7 @@ function wrPicked(lat, lng, label) {
   // exact addresses first (either source), then the rest, without repeats
   function merge(q, lists) {
     var all = [].concat.apply([], lists), out = [];
-    function rank(it) { return isExact(it, q) ? (where(it, q) ? 0 : 1) : 2; }
+    function rank(it) { return it.recent ? -1 : isExact(it, q) ? (where(it, q) ? 0 : 1) : 2; }
     all.sort(function (a, b) { return rank(a) - rank(b); });
     all.forEach(function (it) {
       if (out.some(function (o) {
@@ -388,7 +401,9 @@ function wrPicked(lat, lng, label) {
     // highlight it, so Enter takes it
     // - but only when it's the one such match ("1004 w cla" is Clark or Clay)
     var hits = data.filter(function (it) { return isExact(it, q) && where(it, q); });
-    sel = hits.length === 1 && hits[0] === data[0] ? 0 : -1;
+    var mine = data.filter(function (it) { return it.recent; });
+    sel = (mine.length === 1 && mine[0] === data[0]) ||
+          (!mine.length && hits.length === 1 && hits[0] === data[0]) ? 0 : -1;
     render(q);
     addressHint(q, data);
   }
@@ -403,7 +418,11 @@ function wrPicked(lat, lng, label) {
       .map(function (v) { return v.toFixed(3); }).join(',');
   }
   function clean(list) {                // drop the fields only lookups use
-    return list.map(function (it) { return { label: it.label, lat: it.lat, lng: it.lng }; });
+    return list.map(function (it) {
+      var o = { label: it.label, lat: it.lat, lng: it.lng };
+      if (it.recent) o.recent = true;
+      return o;
+    });
   }
 
   function lookup(q) {
@@ -439,9 +458,9 @@ function wrPicked(lat, lng, label) {
             .catch(failed('census'));
         }
       }
-      var merged = clean(merge(q, [got.census || [], got.local || [], got.server || [],
-                                   got.photon || []]));
-      if (!pending) cache[key] = merged;
+      var merged = clean(merge(q, [recentMatches(q), got.census || [], got.local || [],
+                                   got.server || [], got.photon || []]));
+      if (!pending) cache[key] = merged.filter(function (it) { return !it.recent; });
       if (q !== lastQ) return;                         // a newer keystroke owns the list
       if (!pending) spin.hidden = true;
       if (!merged.length && (pending || items.length)) return;   // keep the narrowed list
@@ -480,8 +499,8 @@ function wrPicked(lat, lng, label) {
       return;
     }
     if (showingRecent) close();                       // typing replaces the recents
-    var cached = fromCache(q);                        // instant: narrow what we have
-    if (cached && cached.length) show(q, cached);
+    var cached = fromCache(q) || [], mine = recentMatches(q);
+    if (mine.length || cached.length) show(q, clean(merge(q, [mine, cached])));   // instant
     if (cache[norm(q) + '|' + bias()]) { spin.hidden = true; return; }   // exact hit: done
     timer = setTimeout(function () { lookup(q); }, DEBOUNCE_MS);
   });

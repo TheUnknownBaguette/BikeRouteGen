@@ -210,7 +210,21 @@
     startPin(start).addTo(map).bindPopup("Start / finish");
     // your own plan's start becomes the form's default; a shared link's (maybe a
     // friend's home) doesn't
-    if (own) store(LAST_KEY, { lat: start[0], lng: start[1], label: plan.label || "" });
+    if (own) {
+      store(LAST_KEY, { lat: start[0], lng: start[1], label: plan.label || "" });
+      // and onto the recent starts the search box offers first (however you entered
+      // it: picked, typed + Enter or a pin; bare lat,lng pins aren't worth listing)
+      var label = plan.label || "";
+      if (label && !/^[-\d]/.test(label)) {
+        var rec = load("windroute:recent-starts");
+        rec = (Array.isArray(rec) ? rec : []).filter(function (r) {
+          return r && r.label !== label &&
+            !(Math.abs(r.lat - start[0]) < 0.0015 && Math.abs(r.lng - start[1]) < 0.002);
+        });
+        rec.unshift({ label: label, lat: start[0], lng: start[1] });
+        store("windroute:recent-starts", rec.slice(0, 5));
+      }
+    }
 
     function openSV(latlng) {
       L.popup().setLatLng(latlng).setContent(svPopupHtml(latlng.lat, latlng.lng)).openOn(map);
