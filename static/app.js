@@ -41,10 +41,10 @@
 })();
 
 // Tell the map a start point was chosen in the panel (suggestion / my location).
-function wrPicked(lat, lng, label) {
+function wrPicked(lat, lng, label, zoom) {
   var f = function (id, v) { var el = document.getElementById(id); if (el) el.value = v; };
   f('picked_lat', lat); f('picked_lng', lng); f('picked_label', label); f('location', label);
-  try { window.dispatchEvent(new CustomEvent('wr:picked', { detail: { lat: +lat, lng: +lng } })); } catch (e) {}
+  try { window.dispatchEvent(new CustomEvent('wr:picked', { detail: { lat: +lat, lng: +lng, zoom: zoom || 0 } })); } catch (e) {}
 }
 
 // "Use my location" button.
@@ -209,24 +209,45 @@ function wrPicked(lat, lng, label) {
   function close() { list.hidden = true; list.innerHTML = ''; items = []; sel = -1; showingRecent = false; ghostOff(); }
   function choose(i) {
     if (i < 0 || i >= items.length) return;
-    var it = items[i];
+    var it = items[i], typed = addressParts(lastQ), q0 = lastQ;
     close();
-    if (isFinite(it.lat) && isFinite(it.lng)) {
-      saveRecent(it);
-      wrPicked(it.lat, it.lng, it.label);
-      return;
+    clearTimeout(timer);
+    if (ctrl) ctrl.abort();                           // lookups still out can't reopen the list
+    spin.hidden = true;
+    // The street of a typed house number no map source has (new or private
+    // addresses): keep the number in the name, start mid-street for now, and ask
+    // for a click on the house - that pin is then remembered under this name.
+    var approx = !!(typed && typed.core && !/^\s*\d/.test(it.label) && sameStreet(q0, it.label));
+    var label = approx ? q0.match(/^\s*(\d+[a-z]?)/i)[1] + ' ' + it.label : it.label;
+    lastQ = label;
+    pinHint(approx);
+    function pick(p) {
+      if (!approx) saveRecent(p);
+      wrPicked(p.lat, p.lng, label, approx ? 17 : 0);   // close enough to click the house
     }
+    if (isFinite(it.lat) && isFinite(it.lng)) { pick(it); return; }
     // an Esri suggestion carries no point yet: show its text now, pin it when the
     // lookup answers (~0.2 s; usually already fetched while it was highlighted).
     // Planning before then still works: the server geocodes the same text.
-    input.value = it.label;
-    lastQ = it.label;
+    input.value = label;
     resolve(it).then(function (p) {
-      if (!p || input.value !== it.label) return;     // retyped meanwhile
-      saveRecent(p);
-      wrPicked(p.lat, p.lng, p.label);
+      if (!p || input.value !== label) return;        // retyped meanwhile
+      pick(p);
     });
   }
+  var hint = document.getElementById('loc-hint'), hintText = hint ? hint.textContent : '';
+  function pinHint(on) {
+    if (!hint) return;
+    hint.textContent = on ? 'That house number isn\u2019t on the map yet, so this starts mid-street. ' +
+                            'Click your house on the map to pin it exactly \u2014 it\u2019s remembered for next time.'
+                          : hintText;
+    hint.classList.toggle('hint-warn', !!on);
+  }
+  // a map click on a typed address's house (map.js keeps the address as its name):
+  // remembered, so next time the address comes up at once, at the door
+  window.addEventListener('wr:pinned', function (e) {
+    if (e.detail) { saveRecent(e.detail); pinHint(false); }
+  });
 
   // Esri World Geocoding: suggestions in ~0.2 s that know house numbers OSM and the
   // Census miss. A suggestion is text + a key; its point comes from a second call.
@@ -594,6 +615,7 @@ function wrPicked(lat, lng, label) {
     clearPicked();
     clearTimeout(timer);
     ghostOff();
+    pinHint(false);
     // Skip anything that looks like a lat,lng pair (two numbers split by a comma).
     // House-number addresses ("123 Main St") are NOT skipped.
     if (/^[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?/.test(q)) { close(); spin.hidden = true; return; }

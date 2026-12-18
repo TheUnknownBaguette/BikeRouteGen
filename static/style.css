@@ -284,6 +284,7 @@ details.more[open]::details-content { block-size: auto; opacity: 1; }
 .ac-list li { padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; }
 .ac-list li.sel, .ac-list li:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .ac-list li b { font-weight: 700; color: var(--ink); }
+.hint.hint-warn { color: var(--ink); }
 .ac-ghost { position: absolute; pointer-events: none; white-space: pre; overflow: hidden;
   border-style: solid; border-color: transparent; background: none; z-index: 2; }
 .ac-ghost[hidden] { display: none; }

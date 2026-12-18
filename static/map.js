@@ -150,14 +150,23 @@
 
     map.on("click", function (e) {
       var lat = e.latlng.lat, lng = e.latlng.lng;
-      var label = lat.toFixed(5) + ", " + lng.toFixed(5);
+      // A street address in the box (one the geocoders only know to the street, say)
+      // and a click near it: the click pins that address at the door, keeping its
+      // name. Anything else, or a click far away, is a plain lat,lng pin.
+      var typed = (loc.value || "").trim(), here = marker && marker.getLatLng();
+      var named = /^\d+[a-z]?\s+[a-z]/i.test(typed) &&
+                  (!here || map.distance(here, e.latlng) < 2500);
+      var label = named ? typed : lat.toFixed(5) + ", " + lng.toFixed(5);
       loc.value = label;
       pLat.value = lat; pLng.value = lng; pLabel.value = label;
       setStart(lat, lng);
+      if (named) {
+        try { window.dispatchEvent(new CustomEvent("wr:pinned", { detail: { lat: lat, lng: lng, label: label } })); } catch (err) {}
+      }
     });
     // a suggestion picked from the location field, or "use my location"
     window.addEventListener("wr:picked", function (e) {
-      if (e.detail) setStart(e.detail.lat, e.detail.lng, 12);
+      if (e.detail) setStart(e.detail.lat, e.detail.lng, e.detail.zoom || 12);
     });
   }
 
