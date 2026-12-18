@@ -494,6 +494,30 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   half-typed; St/Ln/Ave = Street/Lane/Avenue; suffix optional; town words after the
   street ignored), so "12 harbor po" no longer matches "12 Harbor Pass". app.js mirrors
   it (`sameStreet`). Tests: `tests/test_address_search.py`.
+- **Wind exposure** (2026-12-17, `windroute/exposure.py`): each stretch's headwind /
+  tailwind is multiplied by how open the land around it is, from 1.0 (open) down to
+  `EXPOSURE_MIN` 0.6 (fully built-up or wooded within `SHELTER_RADIUS_M` 200 m). Source:
+  Impact Observatory / Microsoft / Esri 10 m Sentinel-2 land cover (global, CC BY 4.0;
+  credited on /about), ONE keyless `exportImage` PNG of raw classes (`renderingRule`
+  None, year `LC_YEAR` 2024) for a box of `reach_km` (target/2 + 3 km, 6-60 km) around
+  the start, ~2000 px, ~1-1.5 s; classes -> shelter (built 7 / trees 2 full, flooded veg
+  4 half, rangeland 11 a fifth), Pillow BoxBlur, then `factor(lat, lng)`. Cached (8 maps,
+  a covering map is reused) with in-flight joining; fetched in the background right after
+  geocoding and by `/prefetch` for a picked start, so it's ready by scoring time
+  (`exposure` lap ~0 s). Attached to a per-plan COPY of `Wind` (`Wind.exposure`; the
+  forecast object is cached and shared), so `evaluate` + refine pick it up; missing
+  (fetch failed / >3 s) = everywhere 1.0 = the old score, byte-identical, with a note.
+  Scoring: `_ride_segments` keeps the raw component too; the score uses the felt one over
+  the RAW mean wind met, so taking the headwind in town and the tailwind in the open
+  scores higher, and an all-in-town route gets less wind credit (the wind matters less
+  there). Displayed "x mph headwind out" stay the forecast's. Rejected sources: OSM
+  building counts per tile (clean split, 0-76 farm vs 300-1000 town per km^2, but
+  Overpass took 35-45 s for ANY query shape that night), OSM tree nodes (mapper zeal:
+  campus 1000+/tile, east Urbana ~0), ORS waytype "Street" (rural county roads are tagged
+  residential), ESA WorldCover WMTS (Terrascope dropped connections). Before/after on real
+  plans (7-8 mph W wind): NW Champaign #1 changed (a rectangle with more open country on
+  its tailwind leg); Urbana/Mokena all-in-town routes lost some wind credit. Tests:
+  `tests/test_wind_exposure.py`.
 - **Spur trimming** (Oct 2026, GAME_PLAN item 5): `routing._trim_spurs` cuts "ride in and
   straight back out" stretches from every built route except out-and-back (whose return
   is one deliberate retrace). It pairs points at EQUAL DISTANCE before/after a fold (not
@@ -882,10 +906,7 @@ his improved route-making). Every tuning decision below is backed by this:
 
 ## Possible next steps (discussed, NOT built)
 
-- **Wind-exposure weighting (shelter vs. open)** — rider-validated (recovery.gpx, 2026-06-15):
-  scale the headwind penalty DOWN on sheltered land cover (urban/forest/path) and the tailwind
-  reward UP on open land cover (farmland), since `wind_score` is bearing-only today. Uses the
-  land-cover signals already pulled by `regions`/Overpass. See work-plan "Captured ideas".
+- ~~Wind-exposure weighting~~ **BUILT 2026-12-17**, see "Wind exposure" below.
 - **Transit-to-good-roads (suburban escape) by default** — the owner will ride a crosswind to
   reach quiet farm roads; default routes don't escape suburbia enough (only `--ride-area auto`
   does). Bias default generation toward the nearest good-riding zone when the start archetype is
@@ -897,8 +918,10 @@ his improved route-making). Every tuning decision below is backed by this:
   particular local trail/road out regardless); (b) a "best-day finder" scanning the 7-day
   forecast for the day that best rewards a chosen-direction ride. The `learn` direction
   histogram could seed a default bias.
-- **Default the start box to the most recent start** instead of "Chicago, IL" (recent starts
-  are already in localStorage) — offered Oct 2026, not yet asked for.
+- ~~Default the start box to the most recent start~~ **BUILT 2026-12-17**: `app.js` fills a
+  fresh form (`data-fresh`, set by `/` without `?edit`) from localStorage `windroute:last-
+  start` (saved by `map.js` from your OWN results pages only, now with the label) or the
+  newest recent start; map.js then centres on it with the pin.
 - **Tune `WIND_SPEED_EFFECT` from ride history:** RWGPS trips have per-ride speed and `learn`
   already backfills historical wind, so the headwind slowdown (hand-set to 0.25 from one
   anecdote) could be fitted to real rides.

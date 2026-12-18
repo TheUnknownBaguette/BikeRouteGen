@@ -85,10 +85,13 @@ def ground_speed_mph(speed_mph, headwind_mph):
     return max(GROUND_SPEED_MIN_FRAC * speed_mph, min(GROUND_SPEED_MAX_FRAC * speed_mph, v))
 
 
-def _ride_segments(coords, field, speed_mph, start_hours=0.0):
-    """Ride `coords` through `field`: [(d_km, headwind_mph, wind_mph), ...] plus the
-    finishing clock in hours. Each segment's wind is looked up at its midpoint at
-    the time you get there, and its ground speed follows that headwind."""
+def _ride_segments(coords, field, speed_mph, start_hours=0.0, exposure=None):
+    """Ride `coords` through `field`: [(d_km, headwind_mph, wind_mph, raw_headwind),
+    ...] plus the finishing clock in hours. Each segment's wind is looked up at its
+    midpoint at the time you get there, and its ground speed follows that headwind.
+    `exposure` (an ExposureMap) scales each segment's headwind / tailwind by how open
+    the land around it is (town and woods shelter you); the raw forecast component
+    is kept alongside for display."""
     segs = []
     t = start_hours
     for a, b in zip(coords, coords[1:]):
@@ -100,14 +103,15 @@ def _ride_segments(coords, field, speed_mph, start_hours=0.0):
         # wind at the midpoint, timed with your base pace (segments are short)
         u, v = field.vector_at(mid[0], mid[1], t + d / 2 / (speed_mph * _MPH_TO_KMH))
         # FROM-vector . travel unit vector = headwind component (+ head, - tail)
-        hw = u * math.sin(brg) + v * math.cos(brg)
-        segs.append((d, hw, math.hypot(u, v)))
+        raw = u * math.sin(brg) + v * math.cos(brg)
+        hw = raw * exposure.factor(mid[0], mid[1]) if exposure is not None else raw
+        segs.append((d, hw, math.hypot(u, v), raw))
         t += d / (ground_speed_mph(speed_mph, hw) * _MPH_TO_KMH)
     return segs, t
 
 
 def timed_wind_score(coords, field, speed_mph=DEFAULT_RIDE_SPEED_MPH,
-                     start_offset_km=0.0):
+                     start_offset_km=0.0, exposure=None):
     """Score a route against the wind met at each point at the time you reach it.
 
     Rides the route at `speed_mph`, slowed by headwinds and sped up by tailwinds
@@ -117,12 +121,16 @@ def timed_wind_score(coords, field, speed_mph=DEFAULT_RIDE_SPEED_MPH,
     good), the middle two are the mean headwind (+) / tailwind (-) in mph on each
     half, and ride_hours is how long the route takes at that pace in that wind.
     `start_offset_km` delays the clock (riding a transit leg first, at base pace).
+    `exposure` weights each stretch's wind by how open it is (`_ride_segments`): the
+    score uses that felt wind, still over the raw mean wind met, so a route that takes
+    its headwind in town and its tailwind in the open scores higher; the two mph
+    figures stay the forecast's.
     """
     speed_mph = max(1.0, speed_mph)
     start = start_offset_km / (speed_mph * _MPH_TO_KMH)
-    segs, end = _ride_segments(coords, field, speed_mph, start)
+    segs, end = _ride_segments(coords, field, speed_mph, start, exposure)
     hours = end - start
-    total = sum(d for d, _, _ in segs)
+    total = sum(s[0] for s in segs)
     if total <= 0:
         return 0.0, 0.0, 0.0, 0.0
     half, run = total / 2.0, 0.0
@@ -135,12 +143,13 @@ def timed_wind_score(coords, field, speed_mph=DEFAULT_RIDE_SPEED_MPH,
         tot = sum(s[0] for s in group)
         return sum(s[0] * s[k] for s in group) / tot if tot > 0 else 0.0
 
-    out_mph, back_mph = wmean(first, 1), wmean(second, 1)
+    out_mph, back_mph = wmean(first, 3), wmean(second, 3)      # forecast, for display
     met = wmean(segs, 2)                          # mean wind speed met on the ride
     if met <= 1e-6:
         return 0.0, out_mph, back_mph, hours
+    felt_out, felt_back = wmean(first, 1), wmean(second, 1)
     net = wmean(segs, 1)
-    score = ((out_mph - back_mph) - WIND_NET_WEIGHT * net) / met
+    score = ((felt_out - felt_back) - WIND_NET_WEIGHT * net) / met
     return max(-2.0, min(2.0, score)), out_mph, back_mph, hours
 
 
@@ -522,11 +531,18 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
     into = wind.into_wind_bearing
     for c in candidates:
         geom = c.score_coords or c.coords
+        exposure = getattr(wind, "exposure", None)
         if wind.known and wind.field is not None:
             c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
                 geom, wind.field, speed_mph,
-                _route_offset_km(c.coords, c.score_coords))
+                _route_offset_km(c.coords, c.score_coords), exposure)
             wind_norm = (c.wind_score + 2.0) / 4.0       # -> ~0..1
+        elif wind.known and exposure is not None:
+            # steady wind, weighted by exposure: the timed score in a one-point field
+            # (which is what `wind_score` equals when there's no exposure)
+            c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
+                geom, _steady_field(wind), speed_mph, exposure=exposure)
+            wind_norm = (c.wind_score + 2.0) / 4.0
         elif wind.known:
             c.wind_score = wind_score(geom, into)
             # steady wind: the same score as a single-point, single-hour field

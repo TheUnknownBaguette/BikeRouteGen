@@ -74,6 +74,8 @@ class Wind:
                                 # bias direction, and the planner adds a user-facing note.
     field: WindField = None     # hourly wind over the ride area (None = assume this
                                 # single wind holds everywhere for the whole ride)
+    exposure: object = None     # exposure.ExposureMap: how open each spot is (None =
+                                # everywhere fully open, i.e. bearing-only as before)
 
     @property
     def into_wind_bearing(self) -> float:

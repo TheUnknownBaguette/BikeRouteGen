@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 from dateutil import parser as dateparser
 
-from . import engine, surface, zones, regions, learn
+from . import engine, exposure, surface, zones, regions, learn
 from .corrections import CorrectionCache
 
 SURFACE_DISAGREE = 0.10   # |ORS unpaved - OSM unpaved| above this -> flag a route
@@ -71,13 +71,15 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 corrections_file=None, api_key=None, n_alternatives=2,
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
-                club_start=None, service_roads=True) -> PlanResult:
+                club_start=None, service_roads=True, wind_exposure=True) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
     aisles, driveways and service roads (one small Overpass read) and penalizes them.
     `fast_roads` looks up OSM speed limits / lane counts to penalize fast roads
-    (one Overpass read, skipped quietly if it fails). `shapes` may be a comma string ("loop,rectangle") or a sequence. `start` is
+    (one Overpass read, skipped quietly if it fails). `wind_exposure` weights the
+    wind by land cover (one image of the ride area; town and woods shelter you), so
+    headwind legs through town and tailwind legs in the open score better. `shapes` may be a comma string ("loop,rectangle") or a sequence. `start` is
     "now" or a parseable date string. `speed` is your still-air pace in `unit`s
     per hour (default 17 mph; slowed by headwinds, sped up by tailwinds): it times
     the ride so each route is scored on the wind it meets along the way. `near`
@@ -128,6 +130,9 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     # now and runs alongside the forecast fetch.
     region_job = (_background.submit(regions.classify_region, (lat, lng))
                   if classify else None)
+    # Land cover for wind exposure: one ~1 s image, also independent of the wind.
+    exposure_job = (_background.submit(exposure.exposure_for, lat, lng, target_km)
+                    if wind_exposure else None)
     sw.lap("geocode")
     wind = engine.get_wind(lat, lng, when, radius_km=target_km)
     if not wind.known:
@@ -287,6 +292,9 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                          f"(~{busy_baseline * 100:.0f}% unavoidable); scoring the "
                          f"quietest available rather than penalizing all routes.")
 
+    if exposure_job is not None:
+        wind = _with_exposure(wind, exposure_job, notes)
+        sw.lap("exposure")
     ranked = engine.evaluate(cands, wind, ride_type, target_km, tolerance_km,
                              weights=weights, busy_baseline=busy_baseline,
                              speed_mph=speed_mph)
@@ -504,6 +512,25 @@ def _start_fast_roads(lat, lng, target_km):
                               target_km * FAST_REACH_FRAC + 1.0)
 
 
+EXPOSURE_WAIT_S = 3.0        # by scoring time the ~1 s fetch is almost always done
+
+
+def _with_exposure(wind, job, notes):
+    """`wind` carrying the land-cover exposure map, for this plan only (the forecast
+    object is shared through a cache, so it's copied, never changed). Unchanged when
+    the map isn't ready in time or the land-cover service failed: wind is then
+    scored bearing-only, as before."""
+    try:
+        emap = job.result(timeout=EXPOSURE_WAIT_S)
+    except Exception:                          # timed out or failed
+        emap = None
+    if emap is None:
+        notes.append("wind exposure: land cover unavailable; wind scored as if the "
+                     "whole ride were in the open")
+        return wind
+    return replace(wind, exposure=emap)
+
+
 def prefetch_area(lat, lng, target_km, exact=False):
     """Start the road lookup for a ride from (lat, lng) before Plan is pressed.
 
@@ -518,6 +545,8 @@ def prefetch_area(lat, lng, target_km, exact=False):
     if exact:
         wjob = _background.submit(engine.prefetch_forecast, lat, lng, target_km)
         wjob.add_done_callback(lambda f: f.exception())
+        ejob = _background.submit(exposure.exposure_for, lat, lng, target_km)
+        ejob.add_done_callback(lambda f: f.exception())
     return job
 
 

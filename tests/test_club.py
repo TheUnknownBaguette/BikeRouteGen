@@ -176,7 +176,8 @@ def test_planner_club_mode(monkeypatch):
     monkeypatch.setattr(planner.engine, "get_wind",
                         lambda *a, **k: Wind(180, 8, 10, "2026-10-19T08:00"))
     r = planner.plan_routes("ignored", 10, club=_test_club(), club_start="a",
-                            api_key="k", fast_roads=False, corrections=False)
+                            api_key="k", fast_roads=False, corrections=False,
+                            wind_exposure=False)
     assert (seen["lat"], seen["lng"]) == START
     assert r.location_label == "Shop"
     assert seen["shapes"].count("club loop") == 3          # alternates with the rest
@@ -300,7 +301,7 @@ def test_planner_always_offers_a_club_route(monkeypatch):
     c.library = [{"name": "Classic", "start": "a", "km": 16.0, "loop": False,
                   "coords": [list(p) for p in loop], "eles": [], "names": []}]
     r = planner.plan_routes("ignored", 10, club=c, club_start="a", api_key="k",
-                            fast_roads=False, corrections=False)
+                            fast_roads=False, corrections=False, wind_exposure=False)
     labels = [o.candidate.label for o in r.options]
     assert "Classic" in labels
     assert any("club's own route: Classic" in x for o in r.options for x in o.reasons)
