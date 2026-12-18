@@ -24,6 +24,29 @@ ACCEPT = {"Accept": "application/json, text/event-stream",
           "Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18"}
 
 
+@pytest.fixture(autouse=True)
+def _no_prefetch(monkeypatch):
+    """Keep the connector tests offline. Left real, two things hit the network:
+    - get_wind warms the road / wind / land-cover lookups in background threads that
+      outlive the test; on CI (cold caches) a straggling Overpass read then called
+      test_overpass_reliability's stubbed mirrors and failed it at random. Recorded
+      here instead.
+    - plan_route plans with the OSM traffic / service-road / land-cover reads on and
+      waits up to LOOKUP_WAIT_S for them, so a slow Overpass pushed the plan past
+      PLAN_WAIT_S and the test got 'running' instead of 'done'. Switched off here, as
+      in test_workout's own planner tests."""
+    calls = []
+    monkeypatch.setattr(mcp_server.planner, "prefetch_area",
+                        lambda *a, **k: calls.append((a, k)))
+    real = mcp_server.planner.plan_routes
+
+    def offline(*a, **k):
+        return real(*a, **{**k, "fast_roads": False, "service_roads": False,
+                           "wind_exposure": False, "corrections": False})
+    monkeypatch.setattr(mcp_server.planner, "plan_routes", offline)
+    return calls
+
+
 def _run(calls, host=HOST, path=None, secret=SECRET):
     """POST each JSON-RPC body in `calls` to the MCP path of a fresh app; return the
     responses (the SDK's session manager runs once per app)."""
@@ -155,13 +178,14 @@ def test_plan_route_rejects_a_bad_workout_without_planning(monkeypatch):
     assert out["status"] == "error" and "target_pct_ftp" in out["error"]
 
 
-def test_get_wind_uses_the_hourly_forecast(monkeypatch):
+def test_get_wind_uses_the_hourly_forecast(monkeypatch, _no_prefetch):
     rows = [{"time": "2026-12-19T09:00", "speed_mph": 11.0, "gust_mph": 19.0, "from_deg": 0}]
     monkeypatch.setattr(mcp_server.windmod, "hourly_forecast", lambda *a, **k: [dict(r) for r in rows])
     _, r = _run([INIT, _call("get_wind", {"start": "CBC",
                                                "start_time": "2026-12-19T09:00"})])
     out = _result(r)
     assert out["hourly"][0]["from"] == "N" and out["hourly"][0]["gust_mph"] == 19.0
+    assert _no_prefetch == [((40.104, -88.2402, 60.0), {"exact": True})]   # warmed, offline
 
 
 def test_saved_starts_from_env_are_added(monkeypatch):
