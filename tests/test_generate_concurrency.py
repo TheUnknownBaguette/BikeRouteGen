@@ -4,14 +4,8 @@ No network: the per-shape `_make_*` builders are stubbed to return canned
 candidates (with a small artificial delay) so we can assert that parallelizing
 `generate_candidates` keeps the SAME result set + ordering as the serial path,
 skips a failing seed, and is meaningfully faster than serial.
-
-Run:  python tests/test_generate_concurrency.py
 """
-import os
-import sys
 import time
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 
@@ -138,25 +132,3 @@ def test_all_failing_raises_runtimeerror():
         assert raised, "all-fail should raise RuntimeError"
     finally:
         restore()
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

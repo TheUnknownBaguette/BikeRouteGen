@@ -1,11 +1,5 @@
 """Offline tests: ORS bike-suitability -> poor_road_frac, and its scoring term.
-
-Run:  python tests/test_suitability.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, routing
 
@@ -50,10 +44,3 @@ def test_scoring_penalizes_poor_roads_beyond_the_free_band():
     assert abs(quiet.total_score - small.total_score) < 1e-9       # inside free band
     gap = quiet.total_score - arterial.total_score
     assert abs(gap - engine.W_POOR * (0.30 - engine.POOR_FREE_FRAC)) < 1e-9
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

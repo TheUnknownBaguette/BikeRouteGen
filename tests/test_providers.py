@@ -1,12 +1,7 @@
 """Offline tests for the surface-provider registry + graceful degradation (Task 5).
 
 No network: the Overpass fallback is exercised with a stubbed requests.post.
-Run:  python tests/test_providers.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import surface, planner
 
@@ -113,25 +108,3 @@ def test_surface_confidence_levels():
     assert planner._surface_confidence("osm", 0.1)[0] == "low"        # sparse tags
     assert planner._surface_confidence("both", 0.5)[0] == "ok"        # well-covered
     assert planner._surface_confidence("osm", 0.1)[1]                 # carries a user note
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

@@ -1,11 +1,8 @@
 """Offline tests for the location type-ahead (/suggest): location bias + cache.
 
-No network: Photon is stubbed. Run:  python tests/test_suggest.py
+No network: Photon is stubbed.
 """
-import os
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import webapp
 import windroute.geocode  # noqa: F401  (the package re-exports a geocode() function)
@@ -69,13 +66,6 @@ def test_suggest_endpoint_forwards_map_area():
         assert empty.headers["Cache-Control"] == "no-store"   # never cache "nothing"
     finally:
         webapp.engine.suggest_places = saved
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)
 
 
 # --------------------------------------------------------------- typed addresses

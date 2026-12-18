@@ -1,12 +1,7 @@
 """Offline tests: numbered state / US routes from OSM refs, charged once per stretch.
 
 No network: surface.overpass_json is stubbed.
-Run:  python tests/test_numbered_routes.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, planner, routing, surface
 from windroute.scoring import evaluate
@@ -98,10 +93,3 @@ def test_us_routes_cost_more_than_state_routes_and_town_state_least():
     # a little state route in town is free; the same share outside town is not
     assert _scored(town_state_route_frac=0.04) == base
     assert _scored(state_route_frac=0.04) < base
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

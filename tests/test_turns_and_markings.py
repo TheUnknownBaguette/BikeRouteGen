@@ -2,12 +2,7 @@
 sharrows anywhere).
 
 No network: surface.overpass_json is stubbed.
-Run:  python tests/test_turns_and_markings.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, planner, routing, surface
 from windroute.models import Wind
@@ -97,10 +92,3 @@ def test_marking_bonus_is_a_nudge():
     evaluate([plain, marked], CALM, "road", 10.0)
     gain = marked.total_score - plain.total_score
     assert 0.0 < gain <= 0.05
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

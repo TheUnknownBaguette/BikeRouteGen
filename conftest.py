@@ -1,11 +1,9 @@
 """pytest bootstrap for the test suite.
 
 Puts the project root on `sys.path` so `import windroute` / `import webapp` resolve
-during collection, regardless of where pytest is invoked from. Each test file still
-carries its own `sys.path.insert` for the `python tests/test_x.py` direct-run path
-(the project's original no-pytest runner) — this just centralizes the same thing for
-the `pytest` entry point. With an editable install (`pip install -e ".[dev]"`, as
-CI does) neither is strictly needed; both stay so a bare checkout also works.
+during collection, regardless of where pytest is invoked from (with an editable
+install, `pip install -e ".[dev]"` as CI does, it isn't needed; it lets a bare
+checkout run `pytest` too). Run the tests with `pytest`, not `python tests/x.py`.
 """
 import os
 import sys

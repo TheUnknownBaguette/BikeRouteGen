@@ -1,13 +1,10 @@
 """Offline tests for region-aware tuning validation (work-plan Task 8).
 
 No network: trips are built with synthetic coords (trip_features with surf=None,
-do_wind=False). Run:  python tests/test_learn_regions.py
+do_wind=False).
 """
 import os
-import sys
 import tempfile
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import learn
 
@@ -68,25 +65,3 @@ def test_save_load_training_region_roundtrip():
     assert data["n_trips"] == 3 and data["center"] == [41.5, -87.8]
     os.remove(p)
     assert learn.load_training_region(path=p) is None    # absent -> None, no raise
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

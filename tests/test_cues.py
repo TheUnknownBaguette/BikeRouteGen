@@ -1,12 +1,6 @@
 """Offline tests: turn cues from road names, and the TCX course that carries them.
-
-Run:  python tests/test_cues.py
 """
-import os
-import sys
 import xml.etree.ElementTree as ET
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import cues, routing
 
@@ -86,10 +80,3 @@ def test_step_names_from_ors_steps():
         {"name": "Oak Ave", "way_points": [5, 6]},
         {"name": "", "way_points": [6, 6]}]}]}
     assert routing._step_names(props, 7) == ["Main St"] * 3 + ["", ""] + ["Oak Ave"] * 2
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

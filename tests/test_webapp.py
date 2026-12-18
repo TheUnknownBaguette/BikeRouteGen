@@ -5,14 +5,8 @@ but the view never sets) WITHOUT hitting the network: plan_routes and the
 map/GPX writers are stubbed, so only the glue + Jinja templates run. This is the
 class of bug that a 500-on-every-plan came from (a ranked-row key the template used
 but the view omitted).
-
-Run:  python tests/test_webapp.py
 """
 import datetime as dt
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import webapp
 from windroute import engine, planner, render
@@ -134,25 +128,3 @@ def test_index_and_about_render():
     client = webapp.app.test_client()
     assert client.get("/").status_code == 200
     assert client.get("/about").status_code == 200
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

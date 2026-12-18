@@ -1,12 +1,7 @@
 """Offline tests: the Open-Meteo forecast fetch retries a slow moment and is cached.
 
 No network: requests.get in windroute.wind is stubbed.
-Run:  python tests/test_wind_fetch.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 
@@ -61,10 +56,3 @@ def test_gives_up_after_the_retries():
         raise AssertionError("expected the error so get_wind falls back to NWS")
     finally:
         wind.requests.get = saved
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

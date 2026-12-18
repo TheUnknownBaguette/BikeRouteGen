@@ -546,38 +546,27 @@ class OverpassSurface:
                 covered += d
         return covered / total if total > 0 else None
 
-    def _nearest_quality(self, p):
+    def _nearest_value(self, grid, p):
+        """The value tagged on the closest segment in `grid` within match_threshold_m
+        of point p (searching p's cell and the 8 around it), or None."""
         ci, cj = self._cell(*p)
-        best_d, best_q = self.match_threshold_m, None
+        best_d, best = self.match_threshold_m, None
         for di in (-1, 0, 1):
             for dj in (-1, 0, 1):
-                for q, a, b in self._quality_grid.get((ci + di, cj + dj), ()):
+                for val, a, b in grid.get((ci + di, cj + dj), ()):
                     dist = _pt_seg_dist_m(p, a, b)
                     if dist < best_d:
-                        best_d, best_q = dist, q
-        return best_q
+                        best_d, best = dist, val
+        return best
+
+    def _nearest_quality(self, p):
+        return self._nearest_value(self._quality_grid, p)
 
     def _nearest_kind(self, p):
-        ci, cj = self._cell(*p)
-        best_d, best_kind = self.match_threshold_m, None
-        for di in (-1, 0, 1):
-            for dj in (-1, 0, 1):
-                for kind, a, b in self._way_grid.get((ci + di, cj + dj), ()):
-                    dist = _pt_seg_dist_m(p, a, b)
-                    if dist < best_d:
-                        best_d, best_kind = dist, kind
-        return best_kind
+        return self._nearest_value(self._way_grid, p)
 
     def _nearest_class(self, p):
-        ci, cj = self._cell(*p)
-        best_d, best_cls = self.match_threshold_m, None
-        for di in (-1, 0, 1):
-            for dj in (-1, 0, 1):
-                for cls, a, b in self._grid.get((ci + di, cj + dj), ()):
-                    dist = _pt_seg_dist_m(p, a, b)
-                    if dist < best_d:
-                        best_d, best_cls = dist, cls
-        return best_cls
+        return self._nearest_value(self._grid, p)
 
     def _nearest_in(self, grid, p):
         """True if any segment in `grid` is within match_threshold_m of point p."""

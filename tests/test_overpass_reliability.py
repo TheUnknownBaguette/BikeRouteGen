@@ -2,14 +2,9 @@
 and the plan form's /prefetch.
 
 No network: surface._post_overpass (one mirror request) is stubbed.
-Run:  python tests/test_overpass_reliability.py
 """
-import os
-import sys
 import threading
 import time
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 
@@ -155,10 +150,3 @@ def test_prefetch_endpoint_starts_the_lookup():
     assert ok.status_code == 202 and picked.status_code == 202
     assert started == [(40.11, -88.24, 56.0, False), (40.1, -88.2, 56.0, True)]
     assert bad.status_code == 400
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

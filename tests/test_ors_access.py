@@ -3,12 +3,7 @@
 No network: requests.post in routing is stubbed. A refused key must stop the plan
 with a message that says so, instead of "No routes came back. Check ... the start
 point is on a routable road", and must not keep firing calls that will all fail.
-Run:  python tests/test_ors_access.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import routing
 
@@ -91,10 +86,3 @@ def test_dropped_connection_is_skipped_not_a_crash():
         raise AssertionError("expected RuntimeError")
     finally:
         routing.requests.post = saved
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

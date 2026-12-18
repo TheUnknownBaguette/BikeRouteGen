@@ -6,10 +6,6 @@ current scoring exactly. No network.
 
 Run from the project root:  python tests/test_weights.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, routing, zones   # refine_candidate lives in routing now
 
@@ -308,25 +304,3 @@ def test_refine_skips_non_refinable():
                          shape="staging")        # no waypoints
     best, calls = engine.refine_candidate(c, "k", "p", 40.0, 3.0, _north_score)
     assert best is c and calls == 0
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

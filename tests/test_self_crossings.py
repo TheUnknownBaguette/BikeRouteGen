@@ -1,11 +1,5 @@
 """Offline tests: counting real self-crossings, not touches.
-
-Run:  python tests/test_self_crossings.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute.geometry import _self_intersections as crossings
 
@@ -43,10 +37,3 @@ def test_joining_the_way_out_to_ride_home_is_not_a_crossing():
 
 def test_a_repeated_point_within_one_pass_is_not_a_crossing():
     assert crossings([(0, 0), (0, 1), (0, 1.5), (0, 1.5), (0, 2), (0, 3)]) == 0
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

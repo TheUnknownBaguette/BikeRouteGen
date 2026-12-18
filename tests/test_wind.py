@@ -2,13 +2,9 @@
 
 No network: the wind providers are stubbed. Covers the dual-source fallback /
 graceful degradation (CODE_HEALTH Task B1) and the neutral handling of an unknown
-wind in `evaluate`. Run:  python tests/test_wind.py
+wind in `evaluate`.
 """
 import datetime as dt
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 
@@ -57,25 +53,3 @@ def test_evaluate_neutralizes_unknown_wind():
     assert all(c.wind_score == 0.0 for c in ranked)          # no directional score
     # Identical except for wind direction → identical totals when wind is neutral.
     assert abs(ranked[0].total_score - ranked[1].total_score) < 1e-9
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

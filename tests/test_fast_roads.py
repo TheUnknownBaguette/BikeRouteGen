@@ -1,12 +1,7 @@
 """Offline tests: fast / multi-lane roads from OSM speed limits and lane counts.
 
 No network: surface.overpass_json is stubbed.
-Run:  python tests/test_fast_roads.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import engine, planner, surface
 
@@ -124,10 +119,3 @@ def test_a_slow_lookup_does_not_hold_up_the_plan():
         pool.shutdown()
     assert time.monotonic() - t < 1.0
     assert src is None and c.fast_road_frac == 0.0 and "still loading" in note
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

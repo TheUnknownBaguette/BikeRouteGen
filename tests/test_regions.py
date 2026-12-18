@@ -4,10 +4,6 @@ No network: every case feeds a synthetic feature vector and checks the label.
 Run from the project root:  python tests/test_regions.py
 (Also discoverable by pytest if it's installed.)
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import regions
 from windroute.regions import classify_archetype
@@ -102,25 +98,3 @@ def test_archetype_label_is_known():
     for over in ({}, {"farmland_frac": 0.5}, {"relief_std_m": 200.0}):
         a, _ = classify_archetype(_feat(**over))
         assert a in regions.ARCHETYPES, a
-
-
-def _run():
-    tests = [v for k, v in sorted(globals().items())
-             if k.startswith("test_") and callable(v)]
-    failures = 0
-    for t in tests:
-        try:
-            t()
-            print(f"  PASS  {t.__name__}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"  FAIL  {t.__name__}: got {exc}")
-        except Exception as exc:                              # pragma: no cover
-            failures += 1
-            print(f"  ERROR {t.__name__}: {exc!r}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
-    return failures
-
-
-if __name__ == "__main__":
-    sys.exit(1 if _run() else 0)

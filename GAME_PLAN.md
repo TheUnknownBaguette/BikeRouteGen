@@ -63,15 +63,11 @@ history; ~~wind-exposure weighting~~ (built 2026-12-17); suburban-escape by defa
 
 **Code-health ideas saved for later** (from the Oct 12 review; owner said "later"). None
 change behavior:
-- `routing._ors_directions` returns a bare 10-value tuple; a NamedTuple would make the
-  call sites (builders, `cli mark`, `roads-import`) readable.
-- `_make_lollipop` and `_make_staging` repeat the same distance-weighted blending; share
-  one helper.
-- `OverpassSurface` has four near-identical `_nearest_*` lookups; fold into one.
-- 10 older test files still carry `_run()` runners and `sys.path` inserts pytest doesn't
-  need (the newer files don't).
-- CI tests only Python 3.11 and Render's Python isn't pinned: add a `.python-version` and
-  test that version too.
+- ~~`routing._ors_directions` returns a bare 10-value tuple~~ done 2026-12-17 (`OrsLeg`).
+- ~~`_make_lollipop` / `_make_staging` blending~~ done 2026-12-17 (`_stem_and_loop`).
+- ~~`OverpassSurface` `_nearest_*` lookups~~ done 2026-12-17 (`_nearest_value`).
+- ~~old `_run()` runners / `sys.path` inserts in tests~~ done 2026-12-17 (22 files).
+- ~~Python pin~~ done 2026-12-17: `.python-version` 3.13, CI tests 3.11 + 3.13.
 - `discord_bot.py` is untested and unused: keep as an example or drop it.
 
 ---
@@ -345,3 +341,4 @@ database), and handling token refresh. Revisit when there's demand.
 | 2026-12-17 | Address search | **Built** (owner: suggestions "never rly auto populate... i would prefer it to actually autofill"; committed locally, not pushed). The page asks Photon straight from the browser (the hosted server is refused by Photon), plus a street-only Photon search inside the map's box, which hands a found US street to `/suggest` for the Census house number. The top suggestion is pre-highlighted so Enter takes it when it is the one nearby exact match for the typed number + street. Locally: a half-typed home address (number + 1.5 words of the street) with the map on that town -> the exact address on top, highlighted (~0.4 s for Photon, ~1.7 s for the Census hit). Not yet tried on the hosted site |
 | 2026-12-17 | last start (leftover) | **Built** (committed locally). A fresh form fills the Start box + pin from this browser's last plan start (or last suggestion picked); saved in localStorage only, so each rider gets their own; shared-link pages don't save theirs; edit-plan pages untouched. |
 | 2026-12-17 | wind exposure (leftover) | **Built** (committed locally). Land cover (Esri / Impact Observatory 10 m, one image per ride area, ~1 s, cached) scales each stretch's wind 1.0 open -> 0.6 built-up / wooded. See PROJECT_CONTEXT "Wind exposure". |
+| 2026-12-17 | code-health pass | **Done** (committed locally). Saved list items: `OrsLeg` NamedTuple, `_stem_and_loop` (lollipop/staging; 36 old-vs-new candidates identical), `_nearest_value`, test runner boilerplate gone (same 230 tests), `.python-version` 3.13 + CI matrix 3.11/3.13. **Found on 3.13:** two wind tests failed because Python 3.12+ `sum()` is compensated, so the segment straddling the halfway mark landed in a different half than on 3.11; both wind scores now split by segment midpoint (identical on both versions; a pure out-and-back into the wind is now exactly +2.0). `discord_bot.py` left alone (owner's call). |

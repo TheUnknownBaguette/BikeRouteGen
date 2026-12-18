@@ -9,6 +9,7 @@ import concurrent.futures
 import math
 import threading
 import time
+from typing import NamedTuple
 
 import requests
 
@@ -173,11 +174,26 @@ START_SNAP_M = 350
 WAYPOINT_SNAP_M = 1500
 
 
-def _ors_directions(api_key, profile, coordinates, timeout):
+class OrsLeg(NamedTuple):
+    """One ORS directions answer (see `_ors_directions`). A tuple, so the builders'
+    `coords, eles, ... = _ors_directions(...)` unpacking reads the same fields."""
+    coords: list            # [(lat, lng), ...]
+    eles: list              # elevation (m) per point
+    dist_km: float
+    paved: float            # fractions of the distance...
+    unpaved: float
+    busy: float
+    path: float
+    path_run_km: float      # longest contiguous path stretch (km)
+    names: list             # RoadName per point (the stretch leaving it)
+    poor: float
+
+
+def _ors_directions(api_key, profile, coordinates, timeout) -> OrsLeg:
     """One ORS directions call over an explicit list of through-waypoints.
 
-    Returns (coords, eles, dist_km, paved, unpaved, busy, path, path_run_km, names,
-    poor).
+    Returns an `OrsLeg` (coords, eles, dist_km, paved, unpaved, busy, path,
+    path_run_km, names, poor).
     `coordinates` is ORS-order [[lng, lat], ...]. All route shapes are built from
     explicit geometric waypoints (see the _make_* builders), so no ORS round_trip
     is used. `busy` is the fraction of distance on arterial "State Road" class
@@ -228,7 +244,8 @@ def _ors_directions(api_key, profile, coordinates, timeout):
     if len(clean) != len(coords):
         dist_km = max(0.0, dist_km - (_polyline_km(coords) - _polyline_km(clean)))
         coords = clean
-    return coords, eles, dist_km, paved, unpaved, busy, path, path_run_km, names, poor
+    return OrsLeg(coords, eles, dist_km, paved, unpaved, busy, path, path_run_km, names,
+                  poor)
 
 
 SPUR_TOL_M = 50.0      # in and back out: the two sides stay within this (a divided
@@ -452,6 +469,34 @@ def _make_out_back(api_key, profile, lat, lng, target_km, bearing, timeout, deto
                      shape="out-and-back", eles=full_eles or None, road_names=full_names)
 
 
+def _stem_and_loop(stem: OrsLeg, loop: OrsLeg, shape, score_coords=None) -> Candidate:
+    """Stem out + loop + the stem back, as one candidate (lollipop / staging): the
+    road shares are the legs' blended by distance (the stem counts twice) and the
+    path run is the longest single one."""
+    full_coords = stem.coords + loop.coords[1:] + stem.coords[-2::-1]
+    full_eles = (stem.eles + loop.eles[1:] + stem.eles[-2::-1]
+                 if (stem.eles and loop.eles) else [])
+    full_names = (stem.names[:-1] + loop.names[:-1] + _reversed_names(stem.names)
+                  if (stem.names and loop.names) else None)
+    total_dist = stem.dist_km * 2.0 + loop.dist_km
+    stem_w, loop_w = 2.0 * stem.dist_km, loop.dist_km
+    tot = stem_w + loop_w
+
+    def blend(s_val, l_val, empty):
+        return (s_val * stem_w + l_val * loop_w) / tot if tot else empty
+    return Candidate(coords=full_coords, distance_km=total_dist,
+                     ascent_m=_smoothed_ascent(full_eles) if full_eles else 0.0,
+                     paved_frac=blend(stem.paved, loop.paved, 1.0),
+                     unpaved_frac=blend(stem.unpaved, loop.unpaved, 0.0),
+                     busy_frac=blend(stem.busy, loop.busy, 0.0),
+                     poor_road_frac=blend(stem.poor, loop.poor, 0.0),
+                     path_frac=blend(stem.path, loop.path, 0.0),
+                     path_run_frac=(max(stem.path_run_km, loop.path_run_km) / total_dist
+                                    if total_dist else 0.0),
+                     shape=shape, eles=full_eles or None, score_coords=score_coords,
+                     road_names=full_names)
+
+
 def _make_lollipop(api_key, profile, lat, lng, target_km, bearing, seed,
                    timeout, detour=1.3, loop_frac=0.35,
                    loop_sides=_LOOP_SIDES, loop_detour=1.25):
@@ -469,37 +514,17 @@ def _make_lollipop(api_key, profile, lat, lng, target_km, bearing, seed,
     crow_km = stem_oneway / detour
     dlat, dlng = _destination(lat, lng, bearing, crow_km)
 
-    s_coords, s_eles, s_dist, s_pav, s_unp, s_busy, s_path, s_run, s_names, s_poor = _ors_directions(
-        api_key, profile, [[lng, lat], [dlng, dlat]], timeout)
+    stem = _ors_directions(api_key, profile, [[lng, lat], [dlng, dlat]], timeout)
 
     # Anchor the candy at the stem's real end node, and route it as a polygon loop.
-    glat, glng = s_coords[-1]
+    glat, glng = stem.coords[-1]
     verts = _polygon_loop_waypoints(
         glat, glng, loop_km, bearing,
         n_sides=loop_sides[seed % len(loop_sides)],
         orient=(1 if (seed // len(loop_sides)) % 2 == 0 else -1), detour=loop_detour)
-    l_coords, l_eles, l_dist, l_pav, l_unp, l_busy, l_path, l_run, l_names, l_poor = _ors_directions(
-        api_key, profile, [[vlng, vlat] for vlat, vlng in verts], timeout)
+    loop = _ors_directions(api_key, profile, [[vlng, vlat] for vlat, vlng in verts], timeout)
 
-    full_coords = s_coords + l_coords[1:] + s_coords[-2::-1]     # stem + candy + stem back
-    full_eles = (s_eles + l_eles[1:] + s_eles[-2::-1]) if (s_eles and l_eles) else []
-    full_names = (s_names[:-1] + l_names[:-1] + _reversed_names(s_names)
-                  if (s_names and l_names) else None)
-    total_dist = s_dist * 2.0 + l_dist
-
-    stem_w, loop_w = 2.0 * s_dist, l_dist                        # distance-weighted blend
-    tot = stem_w + loop_w
-    paved = (s_pav * stem_w + l_pav * loop_w) / tot if tot else 1.0
-    unpaved = (s_unp * stem_w + l_unp * loop_w) / tot if tot else 0.0
-    busy = (s_busy * stem_w + l_busy * loop_w) / tot if tot else 0.0
-    poor = (s_poor * stem_w + l_poor * loop_w) / tot if tot else 0.0
-    path = (s_path * stem_w + l_path * loop_w) / tot if tot else 0.0
-    path_run = max(s_run, l_run) / total_dist if total_dist else 0.0   # longest single run
-    return _without_spurs(Candidate(coords=full_coords, distance_km=total_dist,
-                     ascent_m=_smoothed_ascent(full_eles) if full_eles else 0.0,
-                     paved_frac=paved, unpaved_frac=unpaved, busy_frac=busy, poor_road_frac=poor,
-                     path_frac=path, path_run_frac=path_run, shape="lollipop",
-                     eles=full_eles or None, road_names=full_names))
+    return _without_spurs(_stem_and_loop(stem, loop, "lollipop"))
 
 
 def _make_staging(api_key, profile, lat, lng, target_km, zone, seed,
@@ -535,34 +560,15 @@ def _make_staging(api_key, profile, lat, lng, target_km, zone, seed,
     stem_crow = max(0.5, crow - radius)
     tlat, tlng = _destination(lat, lng, bearing, stem_crow)      # stem target (near zone edge)
 
-    s_coords, s_eles, s_dist, s_pav, s_unp, s_busy, s_path, s_run, s_names, s_poor = _ors_directions(
-        api_key, profile, [[lng, lat], [tlng, tlat]], timeout)
+    stem = _ors_directions(api_key, profile, [[lng, lat], [tlng, tlat]], timeout)
 
     # Anchor the loop at the stem's real end node and bulge it toward the zone.
-    glat, glng = s_coords[-1]
+    glat, glng = stem.coords[-1]
     verts = _polygon_loop_waypoints(glat, glng, loop_km, bearing, n_sides, orient, loop_detour)
-    l_coords, l_eles, l_dist, l_pav, l_unp, l_busy, l_path, l_run, l_names, l_poor = _ors_directions(
-        api_key, profile, [[vlng, vlat] for vlat, vlng in verts], timeout)
+    loop = _ors_directions(api_key, profile, [[vlng, vlat] for vlat, vlng in verts], timeout)
 
-    full_coords = s_coords + l_coords[1:] + s_coords[-2::-1]     # stem + loop + stem back
-    full_eles = (s_eles + l_eles[1:] + s_eles[-2::-1]) if (s_eles and l_eles) else []
-    full_names = (s_names[:-1] + l_names[:-1] + _reversed_names(s_names)
-                  if (s_names and l_names) else None)
-    total_dist = s_dist * 2.0 + l_dist
-
-    stem_w, loop_w = 2.0 * s_dist, l_dist                        # distance-weighted blend
-    tot = stem_w + loop_w
-    paved = (s_pav * stem_w + l_pav * loop_w) / tot if tot else 1.0
-    unpaved = (s_unp * stem_w + l_unp * loop_w) / tot if tot else 0.0
-    busy = (s_busy * stem_w + l_busy * loop_w) / tot if tot else 0.0
-    poor = (s_poor * stem_w + l_poor * loop_w) / tot if tot else 0.0
-    path = (s_path * stem_w + l_path * loop_w) / tot if tot else 0.0
-    path_run = max(s_run, l_run) / total_dist if total_dist else 0.0   # longest single run
-    return _without_spurs(Candidate(coords=full_coords, distance_km=total_dist,
-                     ascent_m=_smoothed_ascent(full_eles) if full_eles else 0.0,
-                     paved_frac=paved, unpaved_frac=unpaved, busy_frac=busy, poor_road_frac=poor,
-                     path_frac=path, path_run_frac=path_run, shape="staging",
-                     eles=full_eles or None, score_coords=l_coords, road_names=full_names))
+    return _without_spurs(_stem_and_loop(stem, loop, "staging",
+                                         score_coords=loop.coords))
 
 
 def _make_rectangle(api_key, profile, lat, lng, target_km, bearing, timeout,

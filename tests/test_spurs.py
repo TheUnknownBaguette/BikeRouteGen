@@ -1,11 +1,5 @@
 """Offline tests: cutting "ride in and straight back out" spurs from a route.
-
-Run:  python tests/test_spurs.py
 """
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from windroute import routing
 from windroute.geometry import _polyline_km
@@ -68,10 +62,3 @@ def test_plain_loop_and_tiny_jitter_untouched():
     jitter = sq[:5] + [(sq[4][0] + 0.0001, sq[4][1])] + sq[4:]      # an 11 m poke out and back
     out, _, _, removed = routing._trim_spurs(jitter)
     assert removed == 0
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)

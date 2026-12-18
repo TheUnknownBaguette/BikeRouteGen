@@ -271,8 +271,8 @@ def mark(
             with console.status("[cyan]Routing the road for your correction…"):
                 lat1, lng1, lbl1 = engine.geocode(between)
                 lat2, lng2, lbl2 = engine.geocode(to)
-                road, _e, _d, _p, _u, _b, _pa, _pr, _n, _po = engine._ors_directions(
-                    api_key, profile, [[lng1, lat1], [lng2, lat2]], timeout=40)
+                road = engine._ors_directions(
+                    api_key, profile, [[lng1, lat1], [lng2, lat2]], timeout=40).coords
             coords = downsample(road)
             origin = f"{lbl1} -> {lbl2}"
 
@@ -402,8 +402,8 @@ def roads_import(
                 try:
                     lat1, lng1, _l1 = engine.geocode(e["a"])
                     lat2, lng2, _l2 = engine.geocode(e["b"])
-                    road, *_rest = engine._ors_directions(
-                        api_key, profile, [[lng1, lat1], [lng2, lat2]], timeout=40)
+                    road = engine._ors_directions(
+                        api_key, profile, [[lng1, lat1], [lng2, lat2]], timeout=40).coords
                     coords = downsample(road)
                     if not coords:
                         raise ValueError("no route between those endpoints")

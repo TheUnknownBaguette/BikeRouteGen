@@ -3,12 +3,8 @@
 No network: requests in windroute.rwgps is stubbed. Covers the API client's
 upload -> poll-task -> make-public flow, and the web endpoint's gating (off unless
 the host is configured, passphrase only when one is set, only real generated GPX files).
-Run:  python tests/test_rwgps_send.py
 """
 import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import webapp
 from windroute import rwgps
@@ -202,10 +198,3 @@ def test_endpoint_uploads_the_tcx_twin_when_there_is_one():
         gpx.unlink()
         tcx.unlink()
         restore()
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("  PASS ", name)
