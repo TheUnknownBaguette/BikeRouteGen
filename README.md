@@ -148,7 +148,10 @@ On a free host like [Render](https://render.com):
 1. Make sure your code is pushed to GitHub.
 2. Create a new **Web Service** and connect this repo.
 3. **Build command:** `pip install -r requirements.txt`
-   **Start command:** `waitress-serve --listen=*:$PORT webapp:app`
+   **Start command:**
+   `uvicorn asgi:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*" --no-access-log --workers 1`
+   (the site plus the optional Claude connector, see [Use with Claude](#use-with-claude);
+   `waitress-serve --listen=*:$PORT webapp:app` still works for the site alone)
 4. Add an environment variable **`ORS_API_KEY`** = your key (mark it secret).
 5. Deploy, then share the service URL.
 6. Optional, **Send to Ride with GPS** buttons on the route cards: add the secrets
@@ -157,10 +160,11 @@ On a free host like [Render](https://render.com):
    well. Add `RWGPS_SEND_PASSPHRASE` too if you want the button to ask for a passphrase
    before anyone can use it.
 
-`waitress` (in `requirements.txt`) is the production server; `webapp.py` reads the
-host/port from the environment, so nothing in the code changes between local and
-hosted. The same `waitress-serve --listen=*:$PORT webapp:app` runs on your own
-server later (see below).
+`uvicorn` (in `requirements.txt`) serves `asgi.py`: the Flask site plus, when
+`MCP_SECRET` is set, the Claude connector. Keep `--workers 1` (the rate limits live in
+memory) and `--no-access-log` (the connector's secret is in its URL path). The same
+command runs on your own server later (see below). Point an uptime pinger at
+`/healthz`: it answers `ok` without doing any work.
 
 Because the hosted form is reachable by others, the web app ships with sensible
 defaults for a small public instance: security headers (CSP, `X-Frame-Options`,
@@ -176,6 +180,78 @@ configuration — it's on by default.
 > plan uses ~12–15, so it's good for a handful of friends (~130 plans/day shared),
 > not a public launch. Free hosts also sleep after idle, so the first request after
 > a quiet spell can take ~a minute to wake.
+
+## Use with Claude
+
+BikeRouteGen can be a **custom connector** in claude.ai, so Claude (say, as your
+cycling coach reading your plan from Intervals.icu) can plan the ride, place the
+workout's efforts on it and write a matching distance-based workout to your calendar.
+
+**1. On Render** (the existing service), Environment:
+
+| Variable | Value |
+|---|---|
+| `MCP_SECRET` | a long random string (32+ letters/digits; make one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`) |
+| `MCP_SAVED_STARTS` | optional, your own starts, kept out of the public repo: `[{"name": "Home", "lat": 41.88, "lng": -87.63}]` |
+| `ORS_API_KEY` | already set |
+| `RWGPS_API_KEY`, `RWGPS_AUTH_TOKEN` | optional, for `send_to_rwgps` (already set if the site's button works) |
+
+Set the start command to the `uvicorn asgi:app ...` line above (Render's dashboard
+start command wins over the `Procfile`), then deploy.
+
+**2. In claude.ai:** Settings → Connectors → **Add custom connector**, URL
+`https://bikeroutegen.onrender.com/mcp/<MCP_SECRET>`, no authentication. Anyone with
+that URL can plan routes on your ORS key (still capped by the site's rate limit and
+daily cap), so treat it like a password; change `MCP_SECRET` to revoke it.
+
+**Tools**
+
+| Tool | What it does |
+|---|---|
+| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit, start time, pace, ride type, optional shapes / ride area / direction / `workout`. Returns a `plan_id`, and per route option: distance, climb, time, wind (summary, headwind/tailwind share), road notes, effort placements, the Intervals.icu workout text, and a share link. If a plan takes over ~20 s it answers `status: running`; then Claude calls `get_plan`. |
+| `get_plan` | the result of a running (or recent) plan. Plans are kept 6 h. |
+| `get_route_file` | GPX or TCX download link (1 h) with course points at every effort's start and end. |
+| `send_to_rwgps` | uploads the route (TCX, with turn cues + effort points) and returns its Ride with GPS URL. |
+| `get_wind` | hourly wind (speed, gusts, direction) at a point or saved start: indoor or outdoor? |
+| `list_saved_starts` | the club starts plus `MCP_SAVED_STARTS`. |
+
+A `workout` looks like this (`prefer`: `headwind` (default), `any`, `climb`, `flat`;
+`efforts: []` is an endurance ride and leaves the ranking exactly as without it):
+
+```json
+{"efforts": [
+   {"label": "Tempo 1", "duration_min": 12, "target_pct_ftp": [78, 83], "prefer": "headwind", "cadence_rpm": 78},
+   {"label": "Tempo 2", "duration_min": 12, "target_pct_ftp": [78, 83], "prefer": "headwind", "cadence_rpm": 78}],
+ "warmup_min": 15, "min_gap_min": 8, "ftp_w": 221}
+```
+
+Each effort goes on a straight stretch (no real turns inside it) long enough to hold
+it at the effort's speed in that wind, after the warm-up, in order, with the gap
+between. Routes that fit every effort are ranked first; the ones that don't say why
+("only one straight headwind stretch of 12+ min").
+
+**Example conversation**
+
+> **You:** Plan Saturday's ride.
+>
+> **Claude:** *(reads Saturday from Intervals.icu: 2x12 min tempo, ~2 h)* Wind's
+> 11-12 mph from the SSW all morning. Planning from CBC... *(calls `plan_route` with
+> start "CBC", 36 mi, 2026-12-19T09:00, 17 mph, the 2x12 tempo workout)* The top pick
+> is a 33 mi lollipop: Tempo 1 runs south on CR 1200E from km 6.5 (11.6 mph headwind)
+> until the left onto CR 700N; Tempo 2 south on CR 1500E from km 20; tailwind home on
+> CR 1200E. Want it on your calendar and in Ride with GPS?
+>
+> **You:** Yes.
+>
+> **Claude:** *(calls `send_to_rwgps`, then writes the returned Intervals workout to
+> Saturday)* Done: ridewithgps.com/routes/..., and Saturday's workout now has these
+> steps:
+> `- Warmup 6.5km 63-70%` / `- Tempo CR 1200E 4.9km 78-83% 78rpm` /
+> `- Easy via CR 600N 8.9km 60-68%` / `- Tempo CR 1500E 4.9km 78-83% 78rpm` /
+> `- Endurance Home CR 1200E 25.5km 65-72%` / `- Cooldown 3km 50%`
+
+**Later:** OAuth instead of the secret URL (the MCP SDK supports it) if anyone else
+ever uses the connector.
 
 ### A club version (club mode)
 
@@ -378,7 +454,10 @@ windroute/
   learn.py        analyse imported trips -> rider profile + per-region clusters + suggested weight changes
   render.py       map image + GPX output
   cli.py          the CLI wrapper (typer + rich)
+  workout.py      workout-aware planning: effort windows, fit ranking, Intervals.icu text
 webapp.py         the local/hosted web front-end (Flask)
+mcp_server.py     the Claude connector (MCP tools over planner + webapp.build_results)
+asgi.py           production app: the Flask site + the MCP endpoint (uvicorn)
 discord_bot.py    optional Discord front-end (thin over planner; not wired in)
 templates/        web app HTML: app shell (app, _stage, _macros), plan form (index),
                   results, shared links (share), about
@@ -387,7 +466,7 @@ static/           web app assets: style.css, app.js (form + address search), map
                   (share links), vendor/ (Leaflet), out/ (generated GPX, swept hourly)
 tests/            offline unit tests — run with `pytest` from the project root
 run.bat           double-click launcher for the web app (self-builds the venv)
-Procfile          production start command for a host (waitress-serve webapp:app)
+Procfile          production start command for a host (uvicorn asgi:app)
 ```
 
 Every front-end is a thin layer over `planner` (orchestration) + `engine`/`render`

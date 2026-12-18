@@ -98,9 +98,12 @@ rebuilds it if one was synced from another machine (a venv isn't relocatable —
 `.claude/launch.json` serves the app with waitress on port 5057 (no browser pop-up). The
 older `webapp` entry there points at a `D:/OneDrive/...` path from the owner's other PC.
 
-**Hosting / future self-host (so friends need no key):** `Procfile` runs `waitress`
-(cross-platform prod server, in requirements) via `waitress-serve --listen=*:$PORT
-webapp:app`. CURRENT: hosted on Render (free tier), deployed from `main` — the owner verifies UI fixes there. To set up: connect the repo, that
+**Hosting / future self-host (so friends need no key):** since Dec 2026 the start
+command is `uvicorn asgi:app --host 0.0.0.0 --port $PORT --proxy-headers
+--forwarded-allow-ips="*" --no-access-log --workers 1` (`Procfile`; Render's dashboard
+start command must match): `asgi.py` = the Flask site through a2wsgi + the Claude
+connector (see "Claude connector"). `waitress-serve --listen=*:$PORT webapp:app` still
+serves the site alone. Uptime pinger can hit `/healthz`. CURRENT: hosted on Render (free tier), deployed from `main` — the owner verifies UI fixes there. To set up: connect the repo, that
 start command, and set `ORS_API_KEY` as a server SECRET (never in the public repo).
 FUTURE self-host (owner wants their own mini server eventually, doesn't have one yet,
 2026-06): the SAME `waitress-serve` command runs on any box (Windows/Linux/Pi) — set
@@ -149,11 +152,15 @@ windroute/
   surface.py      OSM/Overpass surface + bike-lane + busy/path + gravel-quality source (OverpassSurface); overpass_json mirror-fallback; SurfaceProvider registry (Task 5)
   corrections.py  personal correction cache (~/.windroute/corrections.json) + road-notes parser
   rwgps.py        Ride with GPS v1 API client (auth, list/fetch trips, trip cache, creds, route upload)
+  workout.py      workout-aware planning: effort windows (DP over efforts), fit ranking,
+                  Intervals.icu distance-step text, effort course points (pure)
   learn.py        analyse imported trips -> rider profile + suggested weight changes (pure); geographic clustering + region_mismatch_note + save/load training-region archetype (Task 8)
   render.py       map image + GPX output
   cli.py          CLI front-end: plan / classify / mark / roads-import / corrections / forget / rwgps-login / import / learn
 webapp.py         local/hosted web front-end (Flask): / /plan /share /suggest /about /download;
                   builds the results page payload (#route-data JSON); headers + rate limit
+mcp_server.py     Claude connector (MCP tools) over planner + webapp.build_results
+asgi.py           prod ASGI app: MCP at /mcp/<MCP_SECRET> + Flask via a2wsgi (uvicorn)
 discord_bot.py    optional Discord front-end (thin over planner.plan_routes; needs discord.py; not wired in)
 templates/        base (head + reading layout for about) / _macros (brand, credits) / app (map
                   shell) / _stage (map overlays) / index (form) / results / share / about
@@ -750,6 +757,66 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   ("9 mph headwind out, 7 mph tailwind home") and a note fires when the forecast changes
   >= 5 mph, or turns >= 45° in a >= 8 mph wind, during the ride. `learn.py` still uses the
   classic `wind_score` for past trips (single historical hour).
+
+- **Workout-aware planning + Claude connector** (2026-12-17, branch `feature/mcp-workout`).
+  Why: the owner uses Claude (claude.ai) as a coach reading Intervals.icu; "plan
+  Saturday's ride" should let Claude call the planner, pick a route, and write a
+  distance-based workout matched to it, with no manual GPX/TCX step.
+  - **Engine (`windroute/workout.py`, via `plan_routes(workout=...)`):** each route is
+    re-sampled every 100 m and ridden through the same wind model as the scorer
+    (`ground_speed_mph`, wind met over time, exposure). An effort's window starts at a
+    point and runs until it has taken `duration_min` at the effort's speed = pace x
+    (mid % FTP / 68)^(1/3) (aero power ~ v^3; pace is taken as ~68% FTP). Windows can't
+    contain a sharp cue (Left/Right/u-turn from `make_cues`; "slight" and "Continue
+    onto" are fine), start after `warmup_min`, end >= 4 km before the finish (3 km
+    cooldown + 1), keep order and `min_gap_min`. Picked by DP over efforts (predecessor
+    windows are a prefix, so it's one pass each). `prefer`: headwind = mean FELT headwind
+    / wind met, and a window needs >= 0.5 mph felt headwind unless the day is calm
+    (< 3 mph); climb = grade/3%; flat = 1 - |grade|/2%; any = 0. Town/woods (exposure
+    shelter) cost 0.3: the only "stops / town centre" signal we have (documented gap).
+  - **Ranking:** a sort key (fits every effort first, then score), not just a weight, so
+    "fits beats doesn't" is guaranteed; fitting routes also get `W_EFFORT` (0.6) x mean
+    quality. Options are picked among fitting routes; leftover slots get the best
+    non-fitting ones headlined "Doesn't fit the workout" with the reason ("only one
+    straight headwind stretch of 12+ min"). **No efforts (None or `[]`) = identical
+    ranking** (tested).
+  - **Intervals text matches the owner's own Dec 3 "Tolono-Pesotum Tempo Pulls" workout**
+    (read from Intervals.icu): `Route: ... from <start>. Distance-based steps matched to
+    the route...`, a line per effort ("Tempo 1: south on CR 1200E (~km 6) until left onto
+    CR 700N."), then `- Warmup 6.5km 63-70%`, `- Tempo <road> 4.9km 78-83% 78rpm`,
+    `- Easy via <main road> ..km 60-68%`, `- Endurance Home <road> ..km 65-72%`,
+    `- Cooldown 3km 50%`. Boundaries are rounded cumulatively to 0.1 km so the steps add
+    up to the route exactly. Road names drop tokens Intervals would parse (`5km`, `20m`,
+    `90%`, `3x`) and shorten county roads ("County Road 1200 East" -> "CR 1200E").
+    Cadence only when the effort gives `cadence_rpm`.
+  - **Course points:** TCX CoursePoints (`Tempo1 go` / `Tempo1 end`: Name is capped at
+    10 chars; Notes carry "Tempo 1 start: 12 min 78-83%") merged with the turn cues by
+    distance; GPX gets `<wpt>`s. The web app's files carry them too when a workout is
+    given (none today: the form has no workout input).
+- **Claude connector (`mcp_server.py` + `asgi.py`, MCP SDK v2.3 `MCPServer`):**
+  - Streamable HTTP, stateless + JSON responses, at `/mcp/<MCP_SECRET>`; no route at
+    all without a secret of 32+ letters/digits. Host check allows
+    `bikeroutegen.onrender.com` + localhost; Origin allows claude.ai / claude.com
+    (env `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` if claude.ai sends something else:
+    the log then says "Invalid Origin header: ..."). OAuth is the later upgrade.
+  - Flask is WSGI and the SDK is ASGI, so `asgi.py` (Starlette) owns the server and
+    mounts Flask via a2wsgi. One uvicorn worker (rate limits are in memory); no access
+    log (the secret is in the path). The SDK's session manager runs once per app, so
+    tests build a fresh app per request batch.
+  - Tools: `plan_route` (waits up to `MCP_PLAN_WAIT_S` 20 s, else `status: running` +
+    `get_plan` poll; plans kept 6 h in memory), `get_route_file` (writes to static/out,
+    served by the existing public `/download/`, 1 h), `send_to_rwgps` (the web button's
+    upload, `webapp.send_to_rwgps`), `get_wind` (`wind.hourly_forecast`, shared cache),
+    `list_saved_starts` (club.json starts + env `MCP_SAVED_STARTS`: the owner's home is
+    deliberately NOT in the public repo). `plan_route` / `send_to_rwgps` share the web
+    app's per-IP limiter (key "mcp") and the site-wide ORS cap.
+  - The plan view is built by `webapp.build_results` (extracted from `/plan`; the page
+    is unchanged) and the share link by `webapp.share_fragment`, a Python port of
+    `share.js encode` (Douglas-Peucker 4 m, deltas, raw deflate, base64url): **keep the
+    two in step**. No new public page was added (owner asked to be asked first).
+  - Live check (local uvicorn + MCP client, real APIs): CBC, 36 mi, Sat 9 AM, 2x12 tempo,
+    SSW 11-12 mph: plan 11 s, 3 of 12 routes fit; top pick 33.4 mi lollipop, both tempos
+    heading south into ~12 mph; steps 6.5+4.9+8.9+4.9+25.5+3 = 53.7 km = the route.
 
 ---
 
