@@ -199,7 +199,8 @@ program, no extra Render service). Someone types `/route distance:50 start:CBC w
 with the club's key, then edits its message into the three picks: distance, climb, time, wind,
 a map link each (the club-themed share page, kept 7 days) and, when Ride with GPS sending is
 set up without a passphrase, a "Send N to Ride with GPS" button each. Times are read in
-`CLUB_TZ` (default `America/Chicago`). Limits: 4 plans per person per 10 minutes
+`CLUB_TZ` (default `America/Chicago`); with no `when` it's the next hour, or 8 AM the next
+morning when that would be before 6 AM or after 7 PM. Limits: 4 plans per person per 10 minutes
 (`DISCORD_PLANS_PER_USER`), plus the site's own rate limit and daily ORS cap.
 
 1. <https://discord.com/developers/applications> > **New Application** (e.g. "Illini Cycling

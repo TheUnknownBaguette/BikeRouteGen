@@ -59,6 +59,7 @@ USER_WINDOW_S = 600                                               # ... per 10 m
 DIST_LIMITS = {"mi": (5, 150), "km": (8, 240)}
 PACE_LIMITS = {"mi": (8, 30), "km": (13, 48)}
 PACE_DEFAULT = {"mi": 17.0, "km": 27.0}
+DAY_HOURS = (6, 19)                   # the default start (next hour) only in daytime
 WEEKDAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)", re.I)
 
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="discord")
@@ -137,10 +138,15 @@ def verify(body: bytes, signature: str, timestamp: str, key: str | None = None) 
 
 
 def parse_when(text: str | None, now: dt.datetime) -> dt.datetime:
-    """Free text -> naive local start time. Empty = the next full hour. A bare time
-    that has already passed today means tomorrow ("7am" asked at 9pm)."""
+    """Free text -> naive local start time. Empty = the next full hour if that's in
+    the daytime (DAY_HOURS), else 8 AM the next morning. A bare time that has already
+    passed today means tomorrow ("7am" asked at 9pm)."""
     if not text or not text.strip():
-        return (now + dt.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        nxt = (now + dt.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        if DAY_HOURS[0] <= nxt.hour <= DAY_HOURS[1]:
+            return nxt
+        morning = nxt.replace(hour=8)
+        return morning if morning > now else morning + dt.timedelta(days=1)
     t = text.strip().lower()
     base = now.replace(hour=8, minute=0, second=0, microsecond=0)
     day = None
@@ -290,7 +296,7 @@ def plan_message(plan_id: str, job: dict, uid: str) -> dict:
                 card["wind_line"]]
         body += [f"• {r}" for r in card["reasons"][:2]]
         body.append(f"[Map]({links[i]})")
-        fields.append({"name": f"{i + 1}. {card['name']} ({tag})"[:256],
+        fields.append({"name": f"{i + 1}. {card['name']} · {tag}"[:256],
                        "value": "\n".join(body)[:1024]})
     pace_unit = "mph" if inputs["unit"] == "mi" else "km/h"
     embed = {

@@ -251,6 +251,12 @@ def test_route_names_from_file_names():
     assert club.nice_name("Buck_s_Pond (1)") == "Buck's Pond"
     assert club.nice_name("Around_the_Crick-_IC_Fast_Ride") == "Around the Crick \u2013 IC Fast Ride"
     assert club.nice_name("St._Joe_") == "St. Joe"
+    assert club.nice_name("tolono-pesotum_from_cbc") == "Tolono-Pesotum from CBC"
+    assert club.tidy_case("tour de mahomet via the farms") == "Tour de Mahomet via the Farms"
+    assert club.tidy_case("Tour de Mahomet") == "Tour de Mahomet"     # author's caps kept
+    assert club.tidy_case("Tolono-Philo Loop from cbc") == "Tolono-Philo Loop from CBC"
+    assert club.tidy_case("Bondville w Parkland") == "Bondville w/ Parkland"
+    assert club.tidy_case("low w sang") == "Low w/ Sang"
 
 
 def test_cue_roads_and_unnamed_turns():

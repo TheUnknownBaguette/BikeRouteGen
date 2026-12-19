@@ -343,7 +343,31 @@ def nice_name(stem):
     s = re.sub(r"_s_", "'s ", s).replace("_", " ")
     s = re.sub(r"\s*-\s+", " – ", s)
     s = re.sub(r"\s+", " ", s).strip(" -")
-    return s
+    return tidy_case(s)
+
+
+_SMALL_WORDS = {"a", "an", "and", "at", "de", "from", "in", "of", "on", "or", "the",
+                "to", "via", "w/"}
+
+
+def tidy_case(name):
+    """An all-lowercase route name in title case ("tolono-pesotum from cbc" ->
+    "Tolono-Pesotum from CBC"); a vowel-less word is an abbreviation. Names with any
+    capital letter keep their author's casing, except a lowercase abbreviation
+    ("Tolono-Philo Loop from cbc" -> "... from CBC")."""
+    name = " ".join("w/" if w.lower() == "w" else w for w in name.split(" "))  # "with"
+    if name != name.lower():
+        return " ".join(w.upper() if len(w) > 1 and w.isalpha() and w.islower()
+                        and not re.search(r"[aeiouy]", w) else w for w in name.split(" "))
+    words = []
+    for k, w in enumerate(name.split(" ")):
+        if k and w in _SMALL_WORDS:
+            words.append(w)
+        elif len(w) > 1 and w.isalpha() and not re.search(r"[aeiouy]", w):
+            words.append(w.upper())
+        else:
+            words.append("-".join(p[:1].upper() + p[1:] for p in w.split("-")))
+    return " ".join(words)
 
 
 _ONTO = (" onto ", " on ")
@@ -573,7 +597,8 @@ def load(path) -> Club:
                 embed_on=list(cfg.get("embed_on", [])), website=cfg.get("website", ""),
                 theme=cfg.get("theme", ""), route_colors=list(cfg.get("route_colors", [])),
                 candidate_color=cfg.get("candidate_color", ""),
-                library=data.get("library", []))
+                library=[{**r, "name": tidy_case(r["name"])}
+                         for r in data.get("library", [])])
 
 
 def build(club_json, name_roads=True) -> dict:

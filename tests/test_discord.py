@@ -96,6 +96,7 @@ def test_route_command_defers_then_posts_the_club_plan(bot):
     assert emb["title"].startswith("20 mi road from Other")
     assert "Wind at the start" in emb["description"]
     assert 1 <= len(emb["fields"]) <= 3 and emb["fields"][0]["name"].startswith("1. ")
+    assert emb["fields"][0]["name"].endswith(" · Recommended")
     maps = msg["components"][0]["components"]
     assert all(re.match(r"^https://routes\.example\.org/s/[A-Za-z0-9_-]{8}$", b["url"])
                for b in maps)
@@ -142,7 +143,7 @@ NOW = dt.datetime(2026, 12, 18, 21, 15)               # a Friday evening
 
 
 @pytest.mark.parametrize("text, want", [
-    ("", dt.datetime(2026, 12, 18, 22, 0)),
+    ("", dt.datetime(2026, 12, 19, 8, 0)),             # next hour is night -> morning
     ("Sat 8am", dt.datetime(2026, 12, 19, 8, 0)),
     ("tomorrow 7:30", dt.datetime(2026, 12, 19, 7, 30)),
     ("7am", dt.datetime(2026, 12, 19, 7, 0)),         # passed today -> tomorrow
@@ -158,6 +159,15 @@ def test_parse_when(text, want):
 def test_parse_when_rejects(text):
     with pytest.raises(ValueError):          # a named day or date is never moved
         discord_bot.parse_when(text, NOW)
+
+
+def test_default_start_is_the_next_daytime_hour():
+    at = lambda h, m=10: discord_bot.parse_when("", dt.datetime(2026, 12, 18, h, m))
+    assert at(13) == dt.datetime(2026, 12, 18, 14, 0)
+    assert at(18) == dt.datetime(2026, 12, 18, 19, 0)
+    assert at(23) == dt.datetime(2026, 12, 19, 8, 0)    # was: midnight
+    assert at(2) == dt.datetime(2026, 12, 18, 8, 0)     # small hours: this morning
+    assert at(5) == dt.datetime(2026, 12, 18, 6, 0)
 
 
 def test_parse_when_weekday_on_that_day():
