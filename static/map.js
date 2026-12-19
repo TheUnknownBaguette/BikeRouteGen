@@ -66,9 +66,54 @@
       }
     });
     new Switcher({ position: zoomPos }).addTo(map);
+    new FullScreen({ position: zoomPos, map: map }).addTo(map);
     use(current);
     return map;
   }
+
+  // Phones: the map only gets the top half of the screen under the sheet, so this
+  // button (hidden on wide screens by CSS) gives it the whole screen. It pushes a
+  // history entry, so the phone's back gesture returns to the panel instead of
+  // leaving the page.
+  var EXPAND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+  var SHRINK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+  var FullScreen = L.Control.extend({
+    onAdd: function () {
+      var map = this.options.map, body = document.body, scrollY = 0;
+      var btn = L.DomUtil.create("button", "map-full-btn glass");
+      btn.type = "button";
+      function label(on) {
+        btn.innerHTML = on ? SHRINK : EXPAND;
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.setAttribute("aria-label", on ? "Exit full-screen map" : "Full-screen map");
+        btn.title = btn.getAttribute("aria-label");
+      }
+      function set(on) {
+        if (on) scrollY = window.scrollY;
+        body.classList.toggle("map-full", on);
+        label(on);
+        if (!on) window.scrollTo(0, scrollY);
+        // the map's box changed size: re-measure (and redraw the profile)
+        window.dispatchEvent(new Event("resize"));
+        map.invalidateSize();
+      }
+      L.DomEvent.on(btn, "click", function (e) {
+        L.DomEvent.stop(e);
+        if (body.classList.contains("map-full")) {
+          if (history.state && history.state.mapFull) history.back(); else set(false);
+        } else {
+          history.pushState({ mapFull: true }, "");
+          set(true);
+        }
+      });
+      window.addEventListener("popstate", function () {
+        if (body.classList.contains("map-full")) set(false);
+      });
+      L.DomEvent.disableClickPropagation(btn);
+      label(false);
+      return btn;
+    }
+  });
   function startPin(latlng) {
     return L.marker(latlng, { keyboard: false, zIndexOffset: 1000,
       icon: L.divIcon({ className: "", html: '<div class="start-pin"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) });

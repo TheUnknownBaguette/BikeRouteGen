@@ -555,7 +555,23 @@ table.cmp tr.active td { background: var(--brand-soft); }
   /* results: the top-pick carousel sits right under the map */
   .stack { display: flex; flex-direction: column; }
   .stack .sec-picks { order: -1; }
+  /* full-screen map (map.js): the panel steps aside and the map takes the screen */
+  body.map-full { overflow: hidden; }
+  body.map-full .panel { display: none; }
+  body.map-full .stage { position: fixed; inset: 0; height: 100vh; height: 100dvh; z-index: 1000; }
+  body.map-full .leaflet-top { top: env(safe-area-inset-top); }
+  body.map-full .layer-tog, body.map-full .map-tip { top: calc(10px + env(safe-area-inset-top)); }
+  body.map-full .elev-card { bottom: calc(26px + env(safe-area-inset-bottom)); }
+  body.map-full .elev-card .hd .meta { display: inline; }
 }
+/* the full-screen button only exists on phones (wide screens already show a big map) */
+.map-full-btn { display: none; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--line-2) 70%, transparent); border-radius: 12px;
+  color: var(--ink); box-shadow: var(--mat-edge), var(--sh-2); }
+.map-full-btn svg { width: 18px; height: 18px; }
+.map-full-btn[aria-pressed="true"] { color: var(--brand-ink); background: var(--brand-soft); }
+.map-full-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+@media (max-width: 900px) { .map-full-btn { display: grid; } }
 
 /* ------------------------------------------------------------------ reading pages (about) */
 body.page { min-height: 100%; }
