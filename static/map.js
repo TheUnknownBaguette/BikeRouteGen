@@ -96,6 +96,7 @@
         // the map's box changed size: re-measure (and redraw the profile)
         window.dispatchEvent(new Event("resize"));
         map.invalidateSize();
+        document.dispatchEvent(new Event("wr:mapfull"));
       }
       L.DomEvent.on(btn, "click", function (e) {
         L.DomEvent.stop(e);
@@ -439,7 +440,9 @@
 
     function fitTo(r) {
       var bounds = r.line.getBounds();
-      var pad = mobile.matches ? { tl: [20, 60], br: [20, 90] } : { tl: [50, 70], br: [50, 190] };
+      // phones: the profile card only covers the map in full-screen mode
+      var pad = !mobile.matches ? { tl: [50, 70], br: [50, 190] }
+        : document.body.classList.contains("map-full") ? { tl: [20, 60], br: [20, 150] } : { tl: [20, 56], br: [20, 20] };
       map.flyToBounds(bounds, { paddingTopLeft: pad.tl, paddingBottomRight: pad.br, duration: 0.6, maxZoom: 15 });
     }
 
@@ -456,7 +459,11 @@
       drawArrows(r);
       drawWind(r);
       if (!opts.noFit) fitTo(r);
-      cards.forEach(function (c) { c.classList.toggle("active", +c.getAttribute("data-route") === id); });
+      cards.forEach(function (c) {
+        var on = +c.getAttribute("data-route") === id;
+        c.classList.toggle("active", on);
+        if (!on) c.classList.remove("open");
+      });
       rows.forEach(function (c) { c.classList.toggle("active", +c.getAttribute("data-route") === id); });
       var card = cards.filter(function (c) { return +c.getAttribute("data-route") === id; })[0];
       if (card && opts.from !== "carousel") {
@@ -469,6 +476,8 @@
       var id = +c.getAttribute("data-route");
       c.addEventListener("click", function (e) {
         if (e.target.closest("a, button")) return;      // GPX link, send button
+        // phones: a tap on the selected card opens / closes its details
+        if (mobile.matches && id === selected) { c.classList.toggle("open"); return; }
         select(id, { from: "card" });
       });
       c.addEventListener("keydown", function (e) {
@@ -623,6 +632,9 @@
       svgEl.addEventListener("touchmove", function (e) { if (e.touches[0]) at(e.touches[0].clientX); }, { passive: true });
       svgEl.addEventListener("touchend", out);
     }
+
+    // full-screen map on / off: frame the route in the new map size
+    document.addEventListener("wr:mapfull", function () { if (routes[selected]) fitTo(routes[selected]); });
 
     var resizeT = null;
     window.addEventListener("resize", function () {

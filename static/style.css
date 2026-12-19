@@ -524,7 +524,7 @@ table.cmp tr.active td { background: var(--brand-soft); }
 @media (max-width: 900px) {
   body.app { overflow: auto; }
   .shell { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
-  .stage { position: sticky; top: 0; z-index: 400; height: 46vh; height: 46dvh; flex: 0 0 auto; order: -1; }
+  .stage { position: sticky; top: 0; z-index: 400; height: 58vh; height: 58dvh; flex: 0 0 auto; order: -1; }
   .panel { box-shadow: 0 -8px 30px rgba(15, 28, 50, .14); border-right: 0; z-index: 401;
     border-radius: 20px 20px 0 0; margin-top: -18px; }
   .panel-body { overflow: visible; display: block; }
@@ -543,7 +543,16 @@ table.cmp tr.active td { background: var(--brand-soft); }
     align-items: flex-start; }
   .routes.carousel::-webkit-scrollbar { display: none; }
   .routes.carousel .rcard { flex: 0 0 84%; scroll-snap-align: center; scroll-snap-stop: always; }
+  /* cards stay short (name, wind, distance / time / climb); tapping the selected
+     card opens the rest (map.js toggles .open) */
+  .rcard:not(.open) .stats .stat:nth-child(n+4) { display: none; }
+  .rcard.active:not(.open) .why, .rcard.active:not(.open) .acts { height: 0; margin-top: 0; opacity: 0; visibility: hidden; }
+  .rcard.active:not(.open) .stats::after { content: "Details \203A"; margin-left: auto; align-self: center;
+    color: var(--brand); font-size: 12.5px; font-weight: 600; }
+  .rcard.open .stats::after { content: none; }
   .elev-card { left: 10px; right: 10px; bottom: 26px; padding: 8px 12px 6px; border-radius: var(--r3); }
+  /* the half-screen map is all route: the profile shows in full-screen mode */
+  body:not(.map-full) .elev-card { display: none; }
   .elev-card .hd .meta, .legend { display: none; }
   .basemaps { flex-direction: column; }
   .basemaps button { padding: 5px 7px; font-size: 11px; text-align: left; }
