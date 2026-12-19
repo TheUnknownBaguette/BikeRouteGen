@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -615,6 +616,44 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
     return {"token": token, "order": order, "routes": routes, "payload": payload,
             "notes": notes, "warnings": warnings, "wind": wind_ctx,
             "timeline": timeline, "when_str": when_str, "meta": meta}
+
+
+# Short share links (/s/<id>): the Claude connector's map links. The share data (the
+# same #fragment a normal share link carries) is kept in a file for SHORT_TTL_S. Only
+# the server makes them (no public endpoint creates one). Render's free disk is wiped
+# on every deploy, so a link lasts SHORT_TTL_S or until the next deploy.
+SHORT_DIR = Path(os.environ.get("SHORT_LINK_DIR", Path(__file__).parent / "data" / "shares"))
+SHORT_TTL_S = 7 * 24 * 3600
+SHORT_ID = re.compile(r"^[A-Za-z0-9_-]{8}$")
+
+
+def store_short_link(fragment: str) -> str:
+    """Keep a share fragment and return its short id (8 url-safe characters)."""
+    SHORT_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for p in SHORT_DIR.glob("*.txt"):             # sweep expired links
+        try:
+            if now - p.stat().st_mtime > SHORT_TTL_S:
+                p.unlink()
+        except OSError:
+            pass
+    while True:
+        sid = secrets.token_urlsafe(6)            # 8 characters
+        path = SHORT_DIR / f"{sid}.txt"
+        if not path.exists():
+            path.write_text(fragment, encoding="ascii")
+            return sid
+
+
+@app.route("/s/<sid>")
+def short_link(sid):
+    """A short share link: redirect to the full /share#<fragment> page."""
+    path = SHORT_DIR / f"{sid}.txt"
+    if (not SHORT_ID.match(sid) or not path.is_file()
+            or time.time() - path.stat().st_mtime > SHORT_TTL_S):
+        return render_template("share.html"), 404     # share.js shows "link not found"
+    return "", 302, {"Location": "/share#" + path.read_text(encoding="ascii").strip(),
+                     "Cache-Control": "no-store"}
 
 
 @app.route("/share")

@@ -206,7 +206,10 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
 def _summary(plan_id: str, job: dict) -> dict:
     out = job["future"].result()
     result, view, inputs = out["result"], out["view"], job["inputs"]
-    share_url = f"{PUBLIC_URL}/share#{webapp.share_fragment(view['payload'], selected=0)}"
+    if "share_id" not in job:                      # one short link per plan
+        job["share_id"] = webapp.store_short_link(
+            webapp.share_fragment(view["payload"], selected=0))
+    share_url = f"{PUBLIC_URL}/s/{job['share_id']}"
     n_opts = len(result.options)
     options = [_option_dict(i, view["routes"][i], view["order"][i], result, inputs, share_url)
                for i in range(n_opts)]

@@ -8,6 +8,8 @@ tool outputs are all exercised. No network.
 import asyncio
 import base64
 import json
+import os
+import re
 import zlib
 
 import httpx2
@@ -133,9 +135,10 @@ def test_tools_are_listed_with_schemas():
     assert "start_time" in tools["get_wind"]["inputSchema"]["required"]
 
 
-def test_plan_route_with_a_workout_then_files_and_starts(monkeypatch):
+def test_plan_route_with_a_workout_then_files_and_starts(monkeypatch, tmp_path):
     _stub_planner(monkeypatch)
     monkeypatch.setattr(mcp_server, "PUBLIC_URL", "https://bikeroutegen.onrender.com")
+    monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
     args = {"start": "CBC", "distance": 36, "unit": "mi",
             "start_time": "2026-12-19T09:00:00-06:00", "pace_mph": 17,
             "workout": TEMPO_2X12}
@@ -143,7 +146,7 @@ def test_plan_route_with_a_workout_then_files_and_starts(monkeypatch):
     plan = _result(r)
     assert plan["status"] == "done", plan
     assert plan["start"] == "CBC (Campus Bike Center)"
-    assert plan["share_url"].startswith("https://bikeroutegen.onrender.com/share#z")
+    assert re.match(r"^https://bikeroutegen\.onrender\.com/s/[A-Za-z0-9_-]{8}$", plan["share_url"])
     top = plan["options"][0]
     assert top["workout_fits"] and len(top["efforts"]) == 2
     eff = top["efforts"][0]
@@ -215,3 +218,16 @@ def test_share_fragment_decodes_like_share_js():
 
 def test_healthz():
     assert webapp.app.test_client().get("/healthz").data == b"ok"
+
+
+def test_short_link_redirects_to_the_share_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
+    sid = webapp.store_short_link("zABC-def_123")
+    client = webapp.app.test_client()
+    r = client.get(f"/s/{sid}")
+    assert r.status_code == 302 and r.headers["Location"] == "/share#zABC-def_123"
+    assert client.get("/s/nope1234").status_code == 404
+    assert client.get("/s/../etc").status_code == 404
+    old = tmp_path / f"{sid}.txt"
+    os.utime(old, (0, 0))                                   # expired
+    assert client.get(f"/s/{sid}").status_code == 404
