@@ -45,8 +45,14 @@ OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 # (overpass-api.de) frequently 504s under load; the others answer the same query
 # when it's down. Every Overpass read in the project (surface, regions, zones) goes
 # through `overpass_json` so one flaky endpoint doesn't sink a plan.
+#
+# overpass.openstreetmap.fr (2026-12-19) answered our real reads in ~2 s with the same
+# ways as mail.ru (13 s) while overpass-api.de was "at capacity" (429) and kumi's
+# database was missing; it runs overpass-rust, so a query feature it lacks shows up
+# as a failure here and the next mirror takes over.
 OVERPASS_MIRRORS = (
     OVERPASS_URL,
+    "https://overpass.openstreetmap.fr/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 )
@@ -84,15 +90,31 @@ def _mark_mirror(url, ok):
             _mirror_failed[url] = time.monotonic()
 
 
+def _error_page_text(body):
+    """The message in an Overpass HTML error page ("Error: runtime error: ..."), or
+    the start of the body when there's no such line."""
+    text = re.sub(r"<[^>]+>", " ", body or "")
+    m = re.search(r"Error\s*:\s*(.+)", text)
+    return " ".join((m.group(1) if m else text).split())[:200]
+
+
 def _post_overpass(url, query, wait):
+    """One mirror request. Anything but a finished JSON answer raises, so a broken
+    mirror (an HTML error page sent as 200 OK, a partial answer) counts as failed and
+    the next mirror is asked at once."""
     resp = requests.post(url, data={"data": query}, timeout=wait,
                          headers={"User-Agent": USER_AGENT})
     resp.raise_for_status()
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise OverpassIncomplete(f"not JSON: {_error_page_text(resp.text)}") from None
+    if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+        raise OverpassIncomplete("answer has no elements list")
     remark = str(data.get("remark") or "")
     if "runtime error" in remark.lower():
         raise OverpassIncomplete(remark.strip()[:200])
-    return data.get("elements", [])
+    return data["elements"]
 
 
 def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
@@ -108,9 +130,31 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
     next one and take whichever answers first. Only for small reads a plan waits
     on; heavy optional reads leave it None (one mirror at a time) so we don't
     double the load we put on these free, shared servers.
+
+    A read with a `deadline_s` that saw every mirror turn it away quickly (429 "at
+    capacity", 504, an error page) goes round once more after a short pause while
+    there's time left: busy mirrors often let the same query in seconds later.
     """
-    urls = _mirror_order(url)
     start = time.monotonic()
+    try:
+        return _overpass_round(_mirror_order(url), query, timeout, deadline_s,
+                               hedge_s, start)
+    except (requests.RequestException, ValueError, RuntimeError):
+        left = (None if deadline_s is None
+                else deadline_s - (time.monotonic() - start) - RETRY_PAUSE_S)
+        if left is None or left < RETRY_MIN_LEFT_S:
+            raise
+    time.sleep(RETRY_PAUSE_S)
+    return _overpass_round(_mirror_order(url), query, timeout, left, hedge_s,
+                           time.monotonic())
+
+
+RETRY_PAUSE_S = 1.5          # before the second round of a deadline read
+RETRY_MIN_LEFT_S = 4.0       # no second round with less time than this left
+
+
+def _overpass_round(urls, query, timeout, deadline_s, hedge_s, start):
+    """Ask `urls` in turn (hedged when `hedge_s`), as `overpass_json` describes."""
     pending: dict = {}                    # future -> url
     last_exc = None
     nxt = 0
@@ -149,6 +193,14 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
                 last_exc, launch = exc, True
                 continue
             _mark_mirror(u, ok=True)
+            # A mirror asked BEFORE the winner and still silent goes to the back of
+            # the line, so the next read doesn't wait on it first (overpass-api.de
+            # took requests and never answered, 2026-12-19). One asked after the
+            # winner just hadn't had its chance yet.
+            for slow in pending.values():
+                if urls.index(slow) < urls.index(u):
+                    _mark_mirror(slow, ok=False)
+                    _log_failure(slow, "slower than another mirror")
             return elements
         if not done and deadline_s is not None and budget() <= 1:
             break                         # past the deadline; leave the stragglers

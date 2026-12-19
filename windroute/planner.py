@@ -564,7 +564,7 @@ REFINE_CALLS_EACH = 5
 # Background lookups that must not hold the plan up (the OSM speed-limit read).
 _background = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 FAST_REACH_FRAC = 0.4        # loops/lollipops/rectangles stay within ~0.35 x distance
-FAST_WAIT_S = 5.0            # once routes are ready, wait at most this for the lookup;
+FAST_WAIT_S = 8.0            # once routes are ready, wait at most this for the lookup;
                              # a slower one keeps going and is cached for the next plan
 
 
@@ -625,7 +625,7 @@ def _apply_fast_roads(cands, job=None, wait_s=None):
         if src is None or not all(src.covers(c.coords) for c in cands):
             pts = [p for c in cands for p in c.coords]
             src = surface.cached_fast_roads(*surface._bbox(pts),
-                                            deadline_s=10 if job is not None else 30)
+                                            deadline_s=15 if job is not None else 30)
     except concurrent.futures.TimeoutError:
         return ("traffic: speed limits are still loading, so this plan is ranked on "
                 "road type only (the next plan here will have them)"), None
@@ -637,7 +637,7 @@ def _apply_fast_roads(cands, job=None, wait_s=None):
     return "", src
 
 
-SERVICE_WAIT_S = 7.0         # from when routes are ready (overlaps the traffic wait);
+SERVICE_WAIT_S = 10.0        # from when routes are ready (overlaps the traffic wait);
                              # a slower read keeps going and is cached for the next plan
 SERVICE_FREE_ENDS_KM = 0.3   # leaving / reaching the start's parking lot is free
 
