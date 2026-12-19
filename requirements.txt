@@ -13,3 +13,5 @@ waitress>=3.0.1,<4      # cross-platform production server (free host + self-hos
 mcp>=2.3,<3             # MCP server: BikeRouteGen as a claude.ai custom connector
 uvicorn>=0.30,<1        # ASGI server (asgi.py = site + MCP endpoint)
 a2wsgi>=1.10,<2         # runs the Flask site inside the ASGI app
+PyNaCl>=1.5,<2          # checks Discord's signature on /discord/interactions
+tzdata>=2024.1          # club time zone for /route times (Windows has no system zone files)

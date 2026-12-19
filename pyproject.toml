@@ -7,7 +7,7 @@ name = "windroute"
 version = "0.1.0"
 description = "Wind-smart cycling route generator (ride out into the wind, home with the tailwind)."
 readme = "README.md"
-requires-python = ">=3.9"   # discord_bot uses asyncio.to_thread (3.9+)
+requires-python = ">=3.9"   # zoneinfo (discord_bot) is 3.9+
 
 # Runtime deps with upper bounds so a future MAJOR (e.g. Flask 4, Pillow 13) can't
 # silently break a fresh install months from now. Keep these in sync with
@@ -24,11 +24,12 @@ dependencies = [
     "mcp>=2.3,<3",           # MCP server (claude.ai connector), Streamable HTTP
     "uvicorn>=0.30,<1",      # ASGI server for asgi.py (site + MCP)
     "a2wsgi>=1.10,<2",       # runs the Flask (WSGI) site inside the ASGI app
+    "PyNaCl>=1.5,<2",        # Discord interaction signatures (discord_bot.py)
+    "tzdata>=2024.1",        # club time zone (discord_bot.py); Windows has no zone files
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-discord = ["discord.py>=2.0,<3"]
 
 [tool.setuptools]
 # Explicit so editable installs don't try to package tests/ or the top-level data dirs.

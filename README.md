@@ -6,13 +6,14 @@ pace; it pulls the hourly wind forecast for the hours you'll be out and returns 
 while fresh and ride the tailwind home**. If the wind is forecast to die or swing round
 mid-ride, it plans for the wind you'll *meet*, not just the wind when you leave.
 
-It's used three ways, all running the same planner (`windroute.planner`):
+It's used four ways, all running the same planner (`windroute.planner`):
 
 | | What it is | Where |
 |---|---|---|
 | **Web app** | Full-screen map + side panel: plan, compare, download GPX, share, send to Ride with GPS | Hosted on Render: <https://bikeroutegen.onrender.com> |
 | **Claude connector** | MCP tools so Claude (e.g. as a coach reading Intervals.icu) can plan a ride, fit a workout's efforts onto it and write the matching workout | `/mcp/<MCP_SECRET>` on the same service |
 | **Club mode** | The same site for a cycling club: pick a club start, routes favor the club's roads out of town | Same service, on the club's hostname |
+| **Club Discord command** | `/route distance:50 start:CBC when:Sat 8am` in the club's Discord: club-mode picks with map links and Send to Ride with GPS buttons | `/discord/interactions` on the same service |
 
 There's also a **command line** (`python -m windroute.cli`) for planning from a terminal,
 teaching it roads you know, importing your Ride with GPS history and building club data.
@@ -190,6 +191,36 @@ on score and stay near the asked distance).
    club site only on that hostname (CNAME it to the host; everywhere else stays the normal
    site), and optionally `CLUB_ORS_API_KEY` for the club's own routing quota.
 
+### Club Discord command (`/route`)
+
+`discord_bot.py` answers Discord's slash-command requests on the same service (no bot
+program, no extra Render service). Someone types `/route distance:50 start:CBC when:Sat 8am`
+(`type`, `pace` and `unit` are optional too); the bot says it's thinking, plans in club mode
+with the club's key, then edits its message into the three picks: distance, climb, time, wind,
+a map link each (the club-themed share page, kept 7 days) and, when Ride with GPS sending is
+set up without a passphrase, a "Send N to Ride with GPS" button each. Times are read in
+`CLUB_TZ` (default `America/Chicago`). Limits: 4 plans per person per 10 minutes
+(`DISCORD_PLANS_PER_USER`), plus the site's own rate limit and daily ORS cap.
+
+1. <https://discord.com/developers/applications> > **New Application** (e.g. "Illini Cycling
+   Routes"). From **General Information** copy the **Application ID** and **Public Key**.
+2. On Render set `DISCORD_APP_ID` and `DISCORD_PUBLIC_KEY` (and `CLUB_PUBLIC_URL` if the
+   map links should use another address than the first `CLUB_HOSTS` name). Deploy.
+3. Back in **General Information**, set **Interactions Endpoint URL** to
+   `https://bikeroutegen.onrender.com/discord/interactions` and save (Discord sends a signed
+   test ping; saving fails if the service isn't answering).
+4. **Installation** (or OAuth2 > URL Generator): scopes `applications.commands` (+ `bot`,
+   no permissions needed), open the link and add it to the club's server.
+5. **Bot** > Reset Token, then locally (the token stays on your computer, never on Render):
+
+   ```powershell
+   $env:DISCORD_APP_ID="..."; $env:DISCORD_BOT_TOKEN="..."; $env:DISCORD_GUILD_ID="<server id>"
+   python scripts/register_discord_commands.py
+   ```
+
+   With `DISCORD_GUILD_ID` the command appears in that server at once; without it it's
+   global. Run it again after changing the club's starts or the command's options.
+
 ---
 
 ## Running it locally
@@ -303,7 +334,7 @@ windroute/
 webapp.py         the web front-end (Flask)
 mcp_server.py     the Claude connector (MCP tools over the planner)
 asgi.py           production app: Flask site + MCP endpoint (uvicorn)
-discord_bot.py    optional Discord front-end (not wired in)
+discord_bot.py    club /route slash command (Discord interactions endpoint)
 templates/        HTML: app shell, plan form, results, share, about
 static/           app.js (form, address search, When), map.js (map, routes, elevation),
                   wind.js (wind along a route), share.js, rwgps.js (send button),

@@ -72,7 +72,7 @@ change behavior:
 - ~~`OverpassSurface` `_nearest_*` lookups~~ done 2026-12-17 (`_nearest_value`).
 - ~~old `_run()` runners / `sys.path` inserts in tests~~ done 2026-12-17 (22 files).
 - ~~Python pin~~ done 2026-12-17: `.python-version` 3.13, CI tests 3.11 + 3.13.
-- `discord_bot.py` is untested and unused: keep as an example or drop it.
+- ~~`discord_bot.py` is untested and unused~~ replaced 2026-12-18 by the club `/route` command.
 
 ---
 
@@ -355,3 +355,4 @@ database), and handling token refresh. Revisit when there's demand.
 | 2026-12-18 | Address search | **Esri first** (merged `search-esri`): browser type-ahead asks Esri's World Geocoding Service (~0.2-0.4 s, finds house numbers OSM/Census miss); Photon/Census/`/suggest` only as fallback; server `geocode()` too. Optional `ESRI_API_KEY` (browser-visible: restrict by referrer). Inline grey completion (Tab / ->), sturdier recents. A house number no source knows: pick the street, click the house, and it's saved to recents |
 | 2026-12-18 | When field | Defaults to the next quarter hour (not the hour already gone); quick picks Now / In 1 hr / Tomorrow 7 AM / weekend morning; read-back line with return time and sunrise/sunset + lights reminder |
 | 2026-12-18 | docs | README rewritten around current use (site, connector, club; full env-var table; condensed CLI); LICENSE lists every outside data source and its terms; PROJECT_CONTEXT + this file caught up |
+| 2026-12-18 | club Discord command | **Built** (not pushed). `/route` slash command for the club's Discord, served at `/discord/interactions` on the same service (`discord_bot.py`; old gateway example replaced). Club-mode plan, 3 picks with club-themed map links + Send to Ride with GPS buttons; per-user limit 4 / 10 min. `tests/test_discord.py`. Owner to do: create the Discord app, set `DISCORD_APP_ID` + `DISCORD_PUBLIC_KEY` on Render, set the Interactions Endpoint URL, invite to the club server, run `scripts/register_discord_commands.py` (README "Club Discord command"). Later: the club's own RWGPS account for uploads |

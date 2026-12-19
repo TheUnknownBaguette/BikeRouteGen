@@ -173,7 +173,9 @@ webapp.py         local/hosted web front-end (Flask): / /plan /share /suggest /a
                   builds the results page payload (#route-data JSON); headers + rate limit
 mcp_server.py     Claude connector (MCP tools) over planner + webapp.build_results
 asgi.py           prod ASGI app: MCP at /mcp/<MCP_SECRET> + Flask via a2wsgi (uvicorn)
-discord_bot.py    optional Discord front-end (thin over planner.plan_routes; needs discord.py; not wired in)
+discord_bot.py    club /route slash command: /discord/interactions (signed by Discord), plans in
+                  club mode, edits the deferred reply via the interaction webhook
+scripts/register_discord_commands.py  registers /route (run locally with the bot token)
 templates/        base (head + reading layout for about) / _macros (brand, credits) / app (map
                   shell) / _stage (map overlays) / index (form) / results / share / about
 static/           style.css (all styles, light + dark) / app.js (form, address search,
@@ -807,6 +809,18 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   >= 5 mph, or turns >= 45° in a >= 8 mph wind, during the ride. `learn.py` still uses the
   classic `wind_score` for past trips (single historical hour).
 
+- **Club Discord command** (2026-12-18). Why: the club wants routes from its starts
+  without leaving its Discord. Chosen over a gateway bot (a second always-on process, needs
+  message-content access) and a Claude chat bot (API cost): Discord POSTs slash commands to
+  `/discord/interactions` on the existing service, checked with PyNaCl against
+  `DISCORD_PUBLIC_KEY`. Discord wants an answer in 3 s, so it defers (type 5), plans on a
+  2-thread pool, and PATCHes `webhooks/<app>/<token>/messages/@original` (15-minute window,
+  no bot token on the host). Club mode only (`webapp.CLUB`, `CLUB_ORS_API_KEY`); links use
+  the club host so the share page is club-themed. Times are local in `CLUB_TZ` because
+  Render runs in UTC (`tzdata` is a dependency so Windows works too). Ride with GPS
+  buttons only when sending has no passphrase (Discord can't ask for one); uploads go to
+  the same projects account as the club site until the club's own account is wired in.
+  Plans are kept 6 h in memory (a deploy drops them: the button then says "expired").
 - **Workout-aware planning + Claude connector** (2026-12-17, merged to `main`).
   Why: the owner uses Claude (claude.ai) as a coach reading Intervals.icu; "plan
   Saturday's ride" should let Claude call the planner, pick a route, and write a
