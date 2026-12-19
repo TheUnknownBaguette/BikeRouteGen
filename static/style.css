@@ -524,7 +524,9 @@ table.cmp tr.active td { background: var(--brand-soft); }
 @media (max-width: 900px) {
   body.app { overflow: auto; }
   .shell { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
-  .stage { position: sticky; top: 0; z-index: 400; height: 58vh; height: 58dvh; flex: 0 0 auto; order: -1; }
+  .stage { position: sticky; top: 0; z-index: 400; height: 58vh; height: 58dvh;
+    /* results: leave just enough sheet for the header and route cards (map.js) */
+    height: clamp(45dvh, calc(100dvh - var(--sheet-peek, 42dvh) + 18px - 10px), 78dvh); flex: 0 0 auto; order: -1; }
   .panel { box-shadow: 0 -8px 30px rgba(15, 28, 50, .14); border-right: 0; z-index: 401;
     border-radius: 20px 20px 0 0; margin-top: -18px; }
   .panel-body { overflow: visible; display: block; }

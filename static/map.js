@@ -235,8 +235,18 @@
     var routes = payload.routes || [];
     if (!routes.length) return;
     var unitMi = payload.unit !== "km";
-    var map = makeMap("topleft");
     var mobile = window.matchMedia("(max-width: 900px)");
+    // phones: the sheet's first view is just the header and the route cards; the
+    // map takes the rest of the screen and everything else is a swipe up
+    function sizeStage() {
+      var picks = document.querySelector(".sec-picks"), panel = document.querySelector(".panel");
+      if (!mobile.matches || !picks || !panel) return;
+      var peek = picks.getBoundingClientRect().bottom - panel.getBoundingClientRect().top;
+      document.documentElement.style.setProperty("--sheet-peek", Math.round(peek) + "px");
+    }
+    sizeStage();
+    var lastW = window.innerWidth;
+    var map = makeMap("topleft");
     var showAll = false, selected = -1;
     var arrows = L.layerGroup().addTo(map);
     var windMarks = L.layerGroup().addTo(map);
@@ -639,12 +649,27 @@
     var resizeT = null;
     window.addEventListener("resize", function () {
       clearTimeout(resizeT);
-      resizeT = setTimeout(function () { map.invalidateSize(); if (routes[selected]) renderProfile(routes[selected]); }, 150);
+      // only re-measure on a width change: iOS fires resize as its toolbar hides on
+      // scroll, and an opened card would then shrink the map
+      resizeT = setTimeout(function () {
+        if (window.innerWidth !== lastW) { lastW = window.innerWidth; sizeStage(); }
+        map.invalidateSize(); if (routes[selected]) renderProfile(routes[selected]); }, 150);
     });
 
     // initial view: everything, then settle on the chosen route
     var all = L.featureGroup(routes.filter(function (r) { return r.pick; }).map(function (r) { return r.line; }));
     map.fitBounds(all.getBounds(), { padding: [40, 40] });
     select(routes[firstId] ? firstId : 0, { instant: true });
+    // the selected card's "Details" line and late web fonts change the cards'
+    // height: measure again once they settle, then re-frame the route
+    function settle() {
+      var before = getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek");
+      sizeStage();
+      if (getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek") === before) return;
+      map.invalidateSize();
+      if (routes[selected]) fitTo(routes[selected]);
+    }
+    requestAnimationFrame(settle);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(settle);
   }
 })();
