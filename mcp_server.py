@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import os
 import threading
 import time
@@ -190,7 +191,8 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
     }
     if wk is not None and wk.efforts:
         d["workout_fits"] = bool(fit and fit.fits)
-        if fit and not fit.fits:
+        d["workout_fit"] = fit.strength if fit else "none"    # strong | weak | none
+        if fit and fit.note:
             d["workout_note"] = fit.note
         d["efforts"] = [p.to_dict() for p in fit.placements] if fit and fit.fits else []
     d["intervals_workout"] = workoutmod.intervals_text(
@@ -209,6 +211,12 @@ def _summary(plan_id: str, job: dict) -> dict:
     options = [_option_dict(i, view["routes"][i], view["order"][i], result, inputs, share_url)
                for i in range(n_opts)]
     w = view["wind"]
+    warnings = []
+    if result.wind.known and result.ranked:
+        top = view["order"][0]
+        lat, lng = top.coords[0]
+        hours = max(1, math.ceil(top.ride_hours or 2.0))
+        warnings = windmod.wind_warnings(windmod.hourly_forecast(lat, lng, result.when, hours))
     return {
         "plan_id": plan_id, "status": "done",
         "start": result.location_label, "when": view["when_str"],
@@ -216,6 +224,7 @@ def _summary(plan_id: str, job: dict) -> dict:
         "wind_at_start": ({"from": w["from"], "from_deg": w["deg"], "mph": w["mph"],
                            "gust_mph": w["gust"], "time": w["when"]}
                           if w["known"] else None),
+        "wind_warnings": warnings,
         "notes": view["warnings"] + view["notes"],
         "share_url": share_url,
         "options": options,
@@ -485,7 +494,7 @@ def get_wind(
     for r in rows:
         r["from"] = engine.compass_label(r["from_deg"])
     return {"lat": round(lat, 4), "lng": round(lng, 4), "units": "mph, local time",
-            "hourly": rows}
+            "warnings": windmod.wind_warnings(rows), "hourly": rows}
 
 
 @mcp.tool(description="Saved start points usable as plan_route's `start` (the club's starts "

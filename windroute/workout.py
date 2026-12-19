@@ -39,6 +39,8 @@ COOLDOWN_KM = 3.0             # the last stretch, ridden easy (`- Cooldown 3km 5
 END_BUFFER_KM = 1.0           # ... and an effort ends at least this far before it
 HEADWIND_MIN_MPH = 0.5        # a "headwind" window needs at least this much (felt) ...
 CALM_MPH = 3.0                # ... unless the day is calm (mean wind met below this)
+STRONG_HEADWIND_FRAC = 0.4   # felt headwind / wind met below this = a weak headwind fit
+MIN_STEP_KM = 1.0            # an Endurance step shorter than this merges into the warm-up
 SHELTER_COST = 0.3            # town / woods (sheltered land) cost this per unit of fit
 W_EFFORT = 0.6                # route-score bonus per unit of mean effort quality (-1..1)
 
@@ -258,7 +260,13 @@ class WorkoutFit:
     fits: bool
     placements: list = field(default_factory=list)
     quality: float = 0.0      # mean preference match over the efforts, -1..1
-    note: str = ""            # why it doesn't fit (or "")
+    note: str = ""            # why it doesn't fit, or which efforts fit only weakly
+    weak: list = field(default_factory=list)   # labels of efforts with a weak headwind
+
+    @property
+    def strength(self) -> str:
+        """'strong' | 'weak' | 'none' (for tools / cards)."""
+        return "none" if not self.fits else ("weak" if self.weak else "strong")
 
 
 def _mmss(minutes: float) -> str:
@@ -391,7 +399,18 @@ def fit_workout(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
     chain.reverse()
     places = _placements(p, workout, chain)
     quality = sum(q for _, _, q in chain) / len(chain)
-    return WorkoutFit(True, places, quality)
+    weak, why = [], []
+    calm = not p.wind_known or (sum(p.met) / max(1, len(p.met))) < CALM_MPH
+    for e, (i0, i1, _), pl in zip(workout.efforts, chain, places):
+        if e.prefer != "headwind" or calm:
+            continue
+        felt = _wmean(p.hw, p.km, i0, i1)
+        met = max(_wmean(p.met, p.km, i0, i1), CALM_MPH)
+        if felt < STRONG_HEADWIND_FRAC * met:
+            weak.append(e.label)
+            why.append(f"{e.label} only gets {max(pl.headwind_mph, 0):.0f} mph of headwind "
+                       f"in a {met:.0f} mph wind")
+    return WorkoutFit(True, places, quality, note="; ".join(why), weak=weak)
 
 
 def _why_not(workout, k, layers, ws, e) -> str:
@@ -467,7 +486,9 @@ def apply_workout(ranked, wind: Wind, workout: Workout, speed_mph: float):
             c.workout_fit = WorkoutFit(False, note=f"couldn't analyse this route ({exc})")
         if c.workout_fit.fits:
             c.total_score += W_EFFORT * c.workout_fit.quality
-    return sorted(ranked, key=lambda c: (c.workout_fit.fits, c.total_score), reverse=True)
+    # fits every effort > fits but with a weak headwind > doesn't fit; then score
+    return sorted(ranked, key=lambda c: (c.workout_fit.fits, not c.workout_fit.weak,
+                                         c.total_score), reverse=True)
 
 
 def fits(c: Candidate) -> bool:
@@ -546,9 +567,19 @@ def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
     def at(km):          # the profile index nearest a km mark
         return min(range(len(p.km)), key=lambda i: abs(p.km[i] - km))
 
+    # the warm-up is `warmup_min` long; riding between it and the first effort (or the
+    # cooldown) is Endurance, not more warm-up
+    warm_km = 0.0
+    if workout.warmup_min > 0:
+        warm_i = next((i for i, t in enumerate(p.t) if t * 60 >= workout.warmup_min),
+                      len(p.t) - 1)
+        warm_km = min(p.km[warm_i], (total - cool) / 2)
+
     marks = []           # (start_km, label, pct, cadence)
     if places:
         marks.append((0.0, "Warmup", _pct(*WARMUP_PCT), None))
+        if places[0].start_km - warm_km >= MIN_STEP_KM:
+            marks.append((warm_km, "Endurance", _pct(*HOME_PCT), None))
         for k, (e, pl) in enumerate(zip(workout.efforts, places)):
             road = clean_name(pl.road)
             marks.append((pl.start_km, f"{_base_label(e.label)} {road}".strip(),
@@ -559,14 +590,9 @@ def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
                 marks.append((pl.end_km, f"Easy via {via}".strip() if via else "Easy",
                               _pct(*EASY_PCT), None))
             else:
-                marks.append((pl.end_km, f"Endurance Home {via}".strip(),
-                              _pct(*HOME_PCT), None))
+                # a long step named after one road misleads: just "Endurance Home"
+                marks.append((pl.end_km, "Endurance Home", _pct(*HOME_PCT), None))
     else:
-        warm_km = 0.0
-        if workout.warmup_min > 0:
-            warm_i = next((i for i, t in enumerate(p.t) if t * 60 >= workout.warmup_min),
-                          len(p.t) - 1)
-            warm_km = min(p.km[warm_i], (total - cool) / 2)
         if warm_km > 0.05:
             marks.append((0.0, "Warmup", _pct(*WARMUP_PCT), None))
         # one long step: naming it after a single road misleads ("Endurance West

@@ -13,6 +13,7 @@ so a front-end can fall back to the ORS baseline.
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import math
 import re
 import threading
@@ -23,6 +24,20 @@ import requests
 
 from .geocode import USER_AGENT
 from .geometry import _haversine_km
+
+log = logging.getLogger("windroute.overpass")
+LOG_EVERY_S = 60.0                        # one warning per mirror per minute at most
+_last_logged: dict = {}
+
+
+def _log_failure(url, reason):
+    """Say on the host's log which mirror failed and why (rate-limited), so a run of
+    'speed limits still loading' notes can be traced to an Overpass outage."""
+    host = url.split("/")[2] if "//" in url else url
+    now = time.monotonic()
+    if now - _last_logged.get(host, -LOG_EVERY_S) >= LOG_EVERY_S:
+        _last_logged[host] = now
+        log.warning("Overpass %s failed: %s", host, str(reason)[:200])
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 
@@ -130,6 +145,7 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
                 elements = fut.result()
             except (requests.RequestException, ValueError) as exc:
                 _mark_mirror(u, ok=False)
+                _log_failure(u, f"{type(exc).__name__}: {exc}")
                 last_exc, launch = exc, True
                 continue
             _mark_mirror(u, ok=True)
@@ -140,6 +156,7 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
             break                         # sequential read ran out of time
     for u in pending.values():            # still out when time ran out
         _mark_mirror(u, ok=False)
+        _log_failure(u, "no answer before the deadline")
     if last_exc is None and pending:
         last_exc = requests.Timeout("Overpass didn't answer before the deadline")
     raise last_exc if last_exc else RuntimeError("no Overpass endpoint available")

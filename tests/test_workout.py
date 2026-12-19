@@ -163,7 +163,7 @@ def test_workout_text_matches_the_owner_style():
     assert steps[1].startswith("- Tempo Race St ") and steps[1].endswith(" 78-83% 78rpm")
     assert steps[2].startswith("- Easy via Race St ") and steps[2].endswith(" 60-68%")
     assert steps[3].startswith("- Tempo Race St ")
-    assert steps[4].startswith("- Endurance Home Race St ") and steps[4].endswith(" 65-72%")
+    assert re.match(r"^- Endurance Home \d+(\.\d)?km 65-72%$", steps[4]), steps[4]
     assert "Tempo 1: north on Race St (~km" in text
     assert text.startswith("Route: Test route from CBC.")
 
@@ -250,3 +250,64 @@ def test_planner_with_efforts_puts_fitting_routes_first(monkeypatch):
     assert res.options[0].candidate.workout_fit.fits
     assert any(n.startswith("workout: 1 of 3 routes fit") for n in res.notes)
     assert res.workout is not None and res.speed_mph == pytest.approx(17.0)
+
+
+def test_late_first_effort_gets_warmup_then_endurance():
+    # efforts held back to minute 40: warm up 15 min, then Endurance until the effort
+    spec = dict(TEMPO_2X12, warmup_min=15)
+    spec = {**spec, "efforts": [dict(e) for e in spec["efforts"]]}
+    c = _out_back(40.0)
+    wk = workout.parse_workout(spec)
+    fit = workout.fit_workout(c, NORTH_WIND, wk, 17.0)
+    # force a late first effort by asking for a long warm-up in the fit, short in text
+    late = workout.fit_workout(c, NORTH_WIND, workout.parse_workout({**spec, "warmup_min": 40}), 17.0)
+    assert late.fits and late.placements[0].start_min >= 40
+    steps = [workout.step_line(*s) for s in workout.workout_steps(c, NORTH_WIND, wk, 17.0, late)]
+    assert steps[0].startswith("- Warmup ") and steps[1].startswith("- Endurance ")
+    warm_km = float(re.search(r" (\d+(?:\.\d)?)km ", steps[0]).group(1))
+    assert warm_km < 6.5                                   # ~15 min, not ~40
+    assert steps[2].startswith("- Tempo ")
+    assert fit.fits
+
+
+def test_weak_headwind_is_flagged_and_ranks_below_strong():
+    from windroute.geometry import _destination as dest
+    # a road heading 75 deg off a north wind: barely any headwind
+    def straight(brg, reach=30.0):
+        out = [START] + [dest(*START, brg, 0.5 * i) for i in range(1, int(reach / 0.5) + 1)]
+        coords = out + out[-2::-1]
+        n = len(out) - 1
+        return Candidate(coords=coords, distance_km=_polyline_km(coords), ascent_m=0,
+                         paved_frac=1, unpaved_frac=0, road_names=["A Rd"] * len(coords))
+    weak, strong = straight(75.0), straight(0.0)
+    wk = workout.parse_workout(TEMPO_2X12)
+    wf = workout.fit_workout(weak, NORTH_WIND, wk, 17.0)
+    assert wf.fits and wf.strength == "weak" and "only gets" in wf.note
+    assert workout.fit_workout(strong, NORTH_WIND, wk, 17.0).strength == "strong"
+    weak.total_score, strong.total_score = 9.0, 0.0
+    ranked = workout.apply_workout([weak, strong], NORTH_WIND, wk, 17.0)
+    assert ranked[0] is strong
+
+
+def test_wind_warnings_for_gusts_and_strong_wind():
+    from windroute import wind
+    calm = [{"time": "t1", "speed_mph": 10, "gust_mph": 18}]
+    assert wind.wind_warnings(calm) == []
+    rough = calm + [{"time": "t2", "speed_mph": 17, "gust_mph": 36},
+                    {"time": "t3", "speed_mph": 22, "gust_mph": 30}]
+    w = wind.wind_warnings(rough)
+    assert w[0].startswith("gusts to 36 mph (at t2)") and "indoors" in w[0]
+    assert w[1].startswith("sustained wind up to 22 mph")
+
+
+def test_overpass_failures_are_logged(monkeypatch, caplog):
+    import requests
+    from windroute import surface
+    def boom(url, query, timeout):
+        raise requests.Timeout("read timed out")
+    monkeypatch.setattr(surface, "_post_overpass", boom)
+    monkeypatch.setattr(surface, "_last_logged", {})
+    with caplog.at_level("WARNING", logger="windroute.overpass"):
+        with pytest.raises(requests.Timeout):
+            surface.overpass_json("[out:json];", 5, deadline_s=5)
+    assert "Overpass overpass-api.de failed: Timeout" in caplog.text

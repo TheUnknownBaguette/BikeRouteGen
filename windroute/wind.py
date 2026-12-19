@@ -351,3 +351,24 @@ def hourly_forecast(lat: float, lng: float, start: dt.datetime, hours: int = 6) 
                     "gust_mph": round(float(gusts[k] or 0.0), 1) if k < len(gusts) else 0.0,
                     "from_deg": round(float(h["wind_direction_10m"][k]))})
     return out
+
+
+GUST_WARN_MPH = 30.0          # gusts at or above this over the ride: say so
+SUSTAINED_WARN_MPH = 20.0     # the owner's outdoor line: sustained wind under ~20 mph
+
+
+def wind_warnings(rows) -> list:
+    """Warnings for an hourly series (`hourly_forecast` rows) covering a ride:
+    ['gusts to 36 mph (at 2026-12-22T15:00): consider riding indoors', ...]."""
+    if not rows:
+        return []
+    out = []
+    peak = max(rows, key=lambda r: r["gust_mph"])
+    if peak["gust_mph"] >= GUST_WARN_MPH:
+        out.append(f"gusts to {peak['gust_mph']:.0f} mph (at {peak['time']}): "
+                   f"consider riding indoors")
+    top = max(rows, key=lambda r: r["speed_mph"])
+    if top["speed_mph"] >= SUSTAINED_WARN_MPH:
+        out.append(f"sustained wind up to {top['speed_mph']:.0f} mph (at {top['time']}): "
+                   f"above the ~{SUSTAINED_WARN_MPH:.0f} mph outdoor line")
+    return out

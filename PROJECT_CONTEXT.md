@@ -842,6 +842,17 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     10 chars; Notes carry "Tempo 1 start: 12 min 78-83%") merged with the turn cues by
     distance; GPX gets `<wpt>`s. The web app's files carry them too when a workout is
     given (none today: the form has no workout input).
+  - **Round 2 from the coaching session (2026-12-18):** warm-up is `warmup_min` long,
+    then `- Endurance` until the first effort (merged if < 1 km); the home step is plain
+    `- Endurance Home <km>`; a headwind effort with felt headwind < 0.4 x the wind met is a
+    **weak** fit (`workout_fit: weak` + note; ranks below strong fits, above non-fits);
+    `wind.wind_warnings` flags gusts >= 30 mph / sustained >= 20 mph (plan `wind_warnings`,
+    `get_wind` `warnings`). **Overpass outage, not our code:** that day overpass-api.de
+    (+ lz4/z) timed out, kumi.systems and private.coffee answered 200 with a
+    "runtime error ... osm3s_osm_base" (database offline), maps.mail.ru 504'd our query.
+    Every failure is now logged (`windroute.overpass`, once a mirror a minute) so Render's
+    log shows which mirror failed and why. If it persists, the options are a self-hosted
+    Overpass (costs) or a disk cache that survives restarts.
 - **Claude connector (`mcp_server.py` + `asgi.py`, MCP SDK v2.3 `MCPServer`):**
   - Streamable HTTP, stateless + JSON responses, at `/mcp/<MCP_SECRET>`; no route at
     all without a secret of 32+ letters/digits. Host check allows
