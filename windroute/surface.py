@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import requests
 
+from . import store
 from .geocode import USER_AGENT
 from .geometry import _bearing, _haversine_km
 
@@ -810,6 +811,7 @@ class FastRoads:
         self._grid: dict = {}
         self.way_count = 0
         self.bbox = None                      # (s, w, n, e) this index covers
+        self._ways: list = []                 # what `add_way` was given, for the store
 
     def _cell(self, lat, lng):
         return (int(lat // self.cell_deg), int(lng // self.cell_deg))
@@ -853,11 +855,30 @@ class FastRoads:
             if not keys:
                 continue                      # can't confirm we're on it; don't guess
             geom = [(g["lat"], g["lon"]) for g in el.get("geometry") or []]
-            for a, b in zip(geom, geom[1:]):
-                for cell in _cells_along(a, b, self.cell_deg):
-                    self._grid.setdefault(cell, []).append((a, b, keys, info))
-            self.way_count += 1
+            self.add_way(geom, keys, info)
         return self
+
+    def add_way(self, geom, keys, info):
+        for a, b in zip(geom, geom[1:]):
+            for cell in _cells_along(a, b, self.cell_deg):
+                self._grid.setdefault(cell, []).append((a, b, keys, info))
+        self._ways.append((geom, keys, info))
+        self.way_count += 1
+
+    def to_dict(self) -> dict:
+        """Plain data for the store."""
+        return {"bbox": list(self.bbox), "ways": [
+            [[[round(la, 6), round(lo, 6)] for la, lo in geom], sorted(keys), list(info)]
+            for geom, keys, info in self._ways]}
+
+    @classmethod
+    def from_dict(cls, d) -> "FastRoads":
+        out = cls()
+        out.bbox = tuple(d["bbox"])
+        for geom, keys, info in d["ways"]:
+            out.add_way([tuple(p) for p in geom], set(keys), RoadKind(*info))
+        out._ways = []                        # already stored
+        return out
 
     def kind(self, p, name) -> RoadKind:
         """What the road under the stretch at point p (ORS road name `name`) is:
@@ -1014,6 +1035,42 @@ def _tiles_for_runs(runs):
     return tiles
 
 
+# Tiles are stored in blocks of 10 x 10 (one key each), so a route's fifty-odd tiles cost
+# one read and a few writes.
+TILE_BLOCK = 10
+
+
+def _block_key(kind, t):
+    return f"{kind}:{t[0] // TILE_BLOCK},{t[1] // TILE_BLOCK}"
+
+
+def _stored_tiles(kind, tiles) -> dict:
+    """{tile: [stored_at, ...]} for the tiles the store has and that aren't too old."""
+    found = {}
+    blocks = store.get_many(sorted({_block_key(kind, t) for t in tiles})) if tiles else {}
+    for t in tiles:
+        row = (blocks.get(_block_key(kind, t)) or {}).get(f"{t[0]},{t[1]}")
+        if row and time.time() - row[0] < STORED_MAP_S:
+            found[t] = row
+    return found
+
+
+def _store_tiles(kind, rows: dict):
+    """Add {tile: [stored_at, ...]} to their blocks, in the background."""
+    if not store.enabled() or not rows:
+        return
+
+    def merge():
+        blocks: dict = {}
+        for t, row in rows.items():
+            blocks.setdefault(_block_key(kind, t), {})[f"{t[0]},{t[1]}"] = row
+        old = store.get_many(blocks)
+        store.put_many({k: {**{t: r for t, r in (old.get(k) or {}).items()
+                               if time.time() - r[0] < STORED_MAP_S}, **new}
+                        for k, new in blocks.items()}, STORED_MAP_S)
+    store.later(merge)
+
+
 def _fetch_service_tiles(tiles, deadline_s):
     """One Overpass read for these tiles; stores each tile's ways in the cache."""
     hw = "|".join(SERVICE_HIGHWAYS)
@@ -1035,11 +1092,31 @@ def _fetch_service_tiles(tiles, deadline_s):
             for t in _cells_along(a, b, d):
                 if t in found:
                     found[t].add(el["id"])
+    _keep_service_tiles({t: {w: ways[w] for w in ids} for t, ids in found.items()})
+    now = int(time.time())
+    _store_tiles("svc", {t: [now, [[w, ways[w][0], [[round(la, 6), round(lo, 6)]
+                                                    for la, lo in ways[w][1]]]
+                                   for w in ids]] for t, ids in found.items()})
+
+
+def _load_service_tiles(tiles) -> set:
+    """Put the stored ones of these tiles in the cache; returns which those were."""
+    got = _stored_tiles("svc", tiles)
+    try:
+        _keep_service_tiles({t: {w: (hw, tuple(tuple(p) for p in geom))
+                                 for w, hw, geom in row[1]} for t, row in got.items()})
+    except (ValueError, TypeError, IndexError):
+        return set()
+    return set(got)
+
+
+def _keep_service_tiles(found: dict):
+    """Cache {tile: {way id: (highway, geometry)}}."""
     now = time.monotonic()
     with _service_lock:
-        _service_ways.update(ways)
-        for t, ids in found.items():
-            _service_tiles[t] = (now, frozenset(ids))
+        for t, ways in found.items():
+            _service_ways.update(ways)
+            _service_tiles[t] = (now, frozenset(ways))
         if len(_service_tiles) > SERVICE_TILE_MAX:       # forget the oldest half
             keep = sorted(_service_tiles.items(), key=lambda kv: kv[1][0])
             for t, _ in keep[:len(keep) // 2]:
@@ -1063,6 +1140,8 @@ def service_roads_for(cands, deadline_s=20) -> ServiceRoads:
     with _service_lock:
         missing = sorted(t for t in tiles if t not in _service_tiles
                          or now - _service_tiles[t][0] > SERVICE_TILE_TTL_S)
+    stored = _load_service_tiles(missing)
+    missing = [t for t in missing if t not in stored]
     for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
         _fetch_service_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
     with _service_lock:
@@ -1150,9 +1229,28 @@ def _fetch_hazard_tiles(tiles, deadline_s):
                     if t in found:
                         found[t][1].append((a, b))
     now = time.time()
+    _keep_hazard_tiles({t: (now, *row) for t, row in found.items()})
+    _store_tiles("haz", {t: [int(now), points,
+                             [[[round(v, 6) for v in a], [round(v, 6) for v in b]]
+                              for a, b in segs]] for t, (points, segs) in found.items()})
+
+
+def _load_hazard_tiles(tiles) -> set:
+    """Put the stored ones of these tiles in the cache; returns which those were."""
+    got = _stored_tiles("haz", tiles)
+    try:
+        # as fresh as now for the memory cache: the store has its own age limit
+        _keep_hazard_tiles({t: (time.time(), [tuple(p) for p in row[1]],
+                                [(tuple(a), tuple(b)) for a, b in row[2]])
+                            for t, row in got.items()})
+    except (ValueError, TypeError, IndexError):
+        return set()
+    return set(got)
+
+
+def _keep_hazard_tiles(found: dict):
     with _hazard_lock:
-        for t, (points, segs) in found.items():
-            _hazard_tiles[t] = (now, points, segs)
+        _hazard_tiles.update(found)
         while len(_hazard_tiles) > SERVICE_TILE_MAX:
             del _hazard_tiles[min(_hazard_tiles, key=lambda k: _hazard_tiles[k][0])]
 
@@ -1202,6 +1300,8 @@ def hazards_for(runs, deadline_s=15) -> Hazards:
     with _hazard_lock:
         missing = [t for t in tiles if t not in _hazard_tiles
                    or now - _hazard_tiles[t][0] > SERVICE_TILE_TTL_S]
+    stored = _load_hazard_tiles(missing)
+    missing = [t for t in missing if t not in stored]
     for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
         _fetch_hazard_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
     with _hazard_lock:
@@ -1238,6 +1338,36 @@ def _covers(box, s, w, n, e):
     return bs <= s and bw <= w and bn >= n and be >= e
 
 
+# Road data changes slowly: a stored read is good for two weeks. Boxes differ from plan to
+# plan, so a short index says which stored box covers the one wanted.
+STORED_MAP_S = 14 * 24 * 3600
+FAST_INDEX_MAX = 30
+
+
+def _stored_fast_roads(s, w, n, e):
+    """A stored FastRoads covering this box, or None."""
+    try:
+        for key, box, at in store.get("fast:index") or []:
+            if time.time() - at < STORED_MAP_S and _covers(box, s, w, n, e):
+                found = store.get(key)
+                if found:
+                    return FastRoads.from_dict(found)
+    except (ValueError, TypeError, KeyError, IndexError):
+        log.warning("a stored road index couldn't be read; reading it again")
+    return None
+
+
+def _store_fast_roads(src):
+    if not store.enabled():
+        src._ways = []
+        return
+    key = "fast:" + ",".join(f"{v:.2f}" for v in src.bbox)
+    rows = [r for r in store.get("fast:index") or [] if r[0] != key]
+    rows = [[key, list(src.bbox), int(time.time())]] + rows
+    store.put_later({key: src.to_dict(), "fast:index": rows[:FAST_INDEX_MAX]}, STORED_MAP_S)
+    src._ways = []
+
+
 def cached_fast_roads(s, w, n, e, deadline_s=30) -> FastRoads:
     """A FastRoads index covering the box, from the cache or one Overpass read.
 
@@ -1260,7 +1390,10 @@ def cached_fast_roads(s, w, n, e, deadline_s=30) -> FastRoads:
     if running is not None:
         return running.result(timeout=deadline_s)
     try:
-        src = FastRoads().build_bbox(*box, deadline_s=deadline_s)
+        src = _stored_fast_roads(s, w, n, e)
+        if src is None:
+            src = FastRoads().build_bbox(*box, deadline_s=deadline_s)
+            _store_fast_roads(src)
     except BaseException as exc:
         mine.set_exception(exc)
         raise

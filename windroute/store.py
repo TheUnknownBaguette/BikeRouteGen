@@ -113,6 +113,11 @@ def put_later(items: dict, ttl_s: float | None = None):
         _writer.submit(_send, _set_commands(items, ttl_s))
 
 
+def later(fn):
+    """Run a storage job in the background, in order."""
+    _writer.submit(fn)
+
+
 def put(key: str, value, ttl_s: float | None = None) -> bool:
     return put_many({key: value}, ttl_s)
 

@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from . import routing, surface
+from . import routing, store, surface
 from .geometry import _haversine_km
 
 ON_ROUTE_KM = 0.10            # this close to the line, you ride past the door
@@ -75,6 +75,13 @@ def cafes_near(lat, lng, reach_km, deadline_s=12) -> list:
         hit = _cache.get(box)
         if hit and time.time() - hit[0] < CACHE_S:
             return hit[1]
+    key = "cafes:" + ",".join(f"{v:.1f}" for v in box)
+    kept = store.get(key)
+    if isinstance(kept, list):
+        out = [Cafe(*row) for row in kept]
+        with _lock:
+            _cache[box] = (time.time(), out)
+        return out
     bb = "({:.1f},{:.1f},{:.1f},{:.1f})".format(*box)
     query = (f'[out:json][timeout:15];(nwr["amenity"="cafe"]["name"]{bb};'
              f'nwr["shop"="coffee"]["name"]{bb};);out tags center;')
@@ -87,6 +94,7 @@ def cafes_near(lat, lng, reach_km, deadline_s=12) -> list:
                      (tags.get("opening_hours") or "").strip()[:200])
             found[(c.name, round(c.lat, 3), round(c.lng, 3))] = c   # a node inside its building
     out = list(found.values())
+    store.put_later({key: [[c.name, c.lat, c.lng, c.hours] for c in out]}, CACHE_S)
     with _lock:
         _cache[box] = (time.time(), out)
         while len(_cache) > 32:
