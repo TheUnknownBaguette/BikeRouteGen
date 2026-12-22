@@ -16,6 +16,8 @@ from __future__ import annotations
 import bisect
 import concurrent.futures
 import datetime as dt
+import logging
+import threading
 import time
 from dataclasses import dataclass, field, replace
 
@@ -56,6 +58,9 @@ class PlanResult:
                                        # route fits every effort: changes that would
     unknown: frozenset = frozenset()   # what couldn't be read off an existing route:
                                        # "traffic" | "surface" | "climb" (`fit_route`)
+    missing: dict = field(default_factory=dict)   # road lookups that weren't back in time:
+                                       # name -> a call that reads it (`finish_lookups`)
+    target_km: float | None = None     # what the routes were sized to (None: `fit_route`)
     reverse: dict | None = None        # `fit_route`: how riding it the other way compares
 
     def timing_line(self) -> str:
@@ -322,7 +327,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                                               shape_list, again)
     if duration_min is not None:
         cands = cands + _retime_candidates(cands, wind, speed_mph, duration_min, target_km,
-                                           again)
+                                           again, path_cap)
     if club is not None:
         mine = ([] if own
                 else club.library_candidates(club_start, target_km, tolerance_km))
@@ -365,9 +370,14 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     # Fast / multi-lane roads from OSM speed limits and lanes (GAME_PLAN item 4).
     # Optional: a slow or failed lookup leaves the ranking on ORS road class alone.
     fast_src = None
+    missing: dict = {}                    # what `finish_lookups` should keep trying for
     if fast_roads:
         note, fast_src = _apply_fast_roads(cands, fast_job,
                                            wait_s=lookup_wait_s)
+        if fast_src is None:
+            missing["traffic"] = _traffic_read(
+                cands, lambda: surface.fast_roads_near(lat, lng,
+                                                       target_km * FAST_REACH_FRAC + 1.0))
         if note:
             notes.append(note)
         sw.lap("traffic")                   # the wait left on the background lookup
@@ -378,6 +388,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
             cands, service_job, ride_type,
             wait_s=max(0.5, max(SERVICE_WAIT_S, lookup_wait_s or 0)
                        - (time.perf_counter() - service_t0)))
+        if service_src is None:
+            missing["service"] = lambda: surface.service_roads_for(cands)
         if note:
             notes.append(note)
         sw.lap("service")
@@ -456,6 +468,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         note = _check_effort_roads(ranked, wind, workout, speed_mph, fast_src,
                                    read=fast_roads)
         if note:
+            missing["stops"] = _stops_read(ranked, wind, workout, speed_mph)
             notes.append(note)
         sw.lap("effort_roads")
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
@@ -526,6 +539,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
             notes.append(f"time: the routes within {TIME_TOLERANCE * 100:.0f}% of "
                          f"{duration_min:g} min don't fit the workout, so the top pick is "
                          f"one that does")
+    if any(n.startswith("cafe: couldn't look up") for n in notes):
+        missing["cafes"] = lambda: cafes_mod.cafes_near(lat, lng, target_km / 2.0)
     naming.name_plan(options, ranked)          # every shown route gets a unique name
     sw.lap("names")
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
@@ -533,7 +548,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                       region=region, data_confidence=data_confidence,
                       ors_calls=engine.ors_call_total() - ors_start,
                       timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
-                      closest_fits=closest, distance=distance,
+                      closest_fits=closest, distance=distance, missing=missing,
+                      target_km=target_km,
                       duration_min=duration_min)
 
 
@@ -606,13 +622,15 @@ def _on_time_first(options, ranked, wind, speed_mph) -> bool:
     return True
 
 
-def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen) -> list:
+def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen,
+                       path_cap=None) -> list:
     """Extra candidates for a plan by time: routes come back longer or shorter than asked
     (roads don't follow the drawn shape) and the wind isn't free, so each shape that
     missed gets one more try, re-sized by how much its first route missed."""
     want = duration_min / 60.0
     ratios = [(c.shape, _full_ride_hours(c, wind, speed_mph) / want) for c in cands]
-    if sum(abs(r - 1.0) <= TIME_TOLERANCE for _, r in ratios) >= TIME_ENOUGH:
+    if sum(abs(r - 1.0) <= TIME_TOLERANCE and (path_cap is None or c.path_frac <= path_cap)
+           for c, (_, r) in zip(cands, ratios)) >= TIME_ENOUGH:
         return []
     first: dict = {}
     low: dict = {}                               # the ones made to stay off paths
@@ -635,6 +653,7 @@ def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen) -> 
 
 
 LESS_PATH_TRIES = 4            # extra candidates when the usual ones ride paths too much
+PATH_FILL_OVER = 0.15          # alternatives stay within this of the limit when they can
 PATH_MORE_TRAFFIC = 0.05       # leaving the path may cost this much more busy road ...
 PATH_OK_TRAFFIC = 0.10         # ... or any amount up to this share of the ride
 
@@ -673,7 +692,11 @@ def _under_path_cap(pool, cap, asked, n_alternatives) -> list:
     if len(ok) > n_alternatives:
         return ok
     kept = {id(c) for c in ok}
-    return ok + [c for c in pool if id(c) not in kept]
+    rest = [c for c in pool if id(c) not in kept]
+    if ok:                                       # fill up with the least path there is
+        near = [c for c in rest if c.path_frac <= cap + PATH_FILL_OVER]
+        rest = near if len(ok) + len(near) > n_alternatives else rest
+    return ok + rest
 
 
 def _path_note(top, ranked, cap) -> str:
@@ -902,10 +925,13 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
     if not given.eles:
         unknown.add("climb")
     fast_src = None
+    missing: dict = {}
     if fast_job is not None:
         note, fast_src = _apply_fast_roads(routes, fast_job, wait_s=lookup_wait_s)
         if note:
             notes.append(note)
+        if fast_src is None:
+            missing["traffic"] = _traffic_read(routes, lambda: surface.cached_fast_roads(*box))
     if fast_src is None:
         unknown.add("traffic")
     if not given.names_known:
@@ -925,6 +951,7 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
                                    wait_s=max(0.5, EFFORT_ROADS_WAIT_S
                                               - (time.perf_counter() - sw.t0)))
         if note:
+            missing["stops"] = lambda: surface.hazards_for([pts])
             notes.append(note)
         workout_mod.apply_workout(routes, wind, workout, speed_mph)
         if not given.workout_fit.fits:
@@ -944,7 +971,7 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
     return PlanResult(location_label=location_label or "the route's start", when=when,
                       wind=wind, zone=None, ranked=routes, options=options, notes=notes,
                       timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
-                      closest_fits=closest, unknown=frozenset(unknown),
+                      closest_fits=closest, unknown=frozenset(unknown), missing=missing,
                       reverse=_compare_reverse(given, back, why, wind, workout))
 
 
@@ -988,6 +1015,22 @@ def _compare_reverse(given, back, why, wind, workout) -> dict:
 EFFORT_ROADS_WAIT_S = 7.0      # a slower read keeps going and is cached for the next plan
 
 
+def _traffic_read(cands, near):
+    """The speed-limit read for a plan: the usual area, or all of its routes' when one
+    leaves it."""
+    def read():
+        src = near()
+        if all(src.covers(c.coords) for c in cands):
+            return src
+        return surface.cached_fast_roads(*surface._bbox([p for c in cands for p in c.coords]))
+    return read
+
+
+def _stops_read(ranked, wind, workout, speed_mph):
+    runs = [r for c in ranked for r in workout_mod.effort_runs(c, wind, workout, speed_mph)]
+    return lambda: surface.hazards_for(runs)
+
+
 def _check_effort_roads(ranked, wind, workout, speed_mph, fast_src, read=True,
                         paved=False, job=None,
                         wait_s=None) -> str:
@@ -1005,8 +1048,10 @@ def _check_effort_roads(ranked, wind, workout, speed_mph, fast_src, read=True,
     job = job or _background.submit(surface.hazards_for, runs)
     try:
         found = job.result(timeout=EFFORT_ROADS_WAIT_S if wait_s is None else wait_s)
-    except Exception:                                 # slow, or Overpass is down
+    except Exception as exc:                          # slow, or Overpass is down
         job.add_done_callback(lambda f: f.exception())
+        log.warning("stops / lights / rail lookup not back: %s: %s", type(exc).__name__,
+                    str(exc)[:200])
         return ("roads: couldn't check the efforts for stop signs, lights and rail "
                 "crossings in time, so those are marked unknown")
     for c in ranked:
@@ -1205,10 +1250,127 @@ REFINE_CALLS_EACH = 5
 
 
 # Background lookups that must not hold the plan up (the OSM speed-limit read).
-_background = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+# roomy: in an outage each lookup holds its thread until its deadline, and the next plan's
+# lookups must not wait behind them
+_background = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 FAST_REACH_FRAC = 0.4        # loops/lollipops/rectangles stay within ~0.35 x distance
 FAST_WAIT_S = 8.0            # once routes are ready, wait at most this for the lookup;
                              # a slower one keeps going and is cached for the next plan
+
+
+log = logging.getLogger("windroute.lookups")
+TRAFFIC_LATE = ("traffic: speed limits are still loading, so this plan is ranked on road "
+                "type only")
+SERVICE_LATE = ("roads: the parking-lot / service-road check was still loading, so this "
+                "plan doesn't avoid them")
+LATE_WAITS_S = (0, 30, 60, 120, 240)     # pauses before each try at a lookup that's late
+PRELOAD_WAITS_S = (20, 120, 600, 1800)
+_late_slots = threading.BoundedSemaphore(2)     # free, shared servers: few at a time
+# What a plan's notes say once the lookup is in (it's cached then, so this holds).
+LATE_NOTES = {
+    "traffic": ("traffic:", "traffic: speed limits came in after these routes were ranked. "
+                "The busy-road figures now include them; plan again to rank with them"),
+    "stops": ("roads: couldn't check the efforts", "roads: stop signs, lights and rail "
+              "crossings came in after the efforts were placed. Each effort's road_quality "
+              "now includes them; plan again to place the efforts around them"),
+    "service": (("roads: the parking-lot", "roads: couldn't check for parking"), "roads: the parking-lot / service-road check came in after these "
+                "routes were ranked; plan again to use it"),
+    "cafes": ("cafe: couldn't look up", "cafe: the cafes near here came in after this plan; "
+              "plan again to stop at one"),
+}
+
+
+def _keep_trying(jobs: dict, waits, done=None) -> threading.Thread:
+    """Call each of `jobs` (name -> a read that fills a cache) until it works, pausing
+    `waits` between rounds, on a background thread. After each round that changed
+    something: `done({name: data}, failed names)`; failed ones only after the last round."""
+    left = dict(jobs)
+
+    def run():
+        for k, wait in enumerate(waits):
+            time.sleep(wait)
+            got = {}
+            for name in list(left):
+                t0 = time.monotonic()
+                try:
+                    with _late_slots:
+                        got[name] = left[name]()
+                except Exception as exc:
+                    log.warning("lookup %s failed after %.1f s (try %d of %d): %s: %s", name,
+                                time.monotonic() - t0, k + 1, len(waits),
+                                type(exc).__name__, str(exc)[:200])
+                else:
+                    left.pop(name)
+                    log.info("lookup %s loaded in %.1f s (try %d)", name,
+                             time.monotonic() - t0, k + 1)
+            last = not left or k == len(waits) - 1
+            if done is not None and (got or last):
+                try:
+                    done(got, set(left) if last else set())
+                except Exception:
+                    log.exception("couldn't use a late lookup")
+            if last:
+                return
+    t = threading.Thread(target=run, daemon=True, name="late-lookups")
+    t.start()
+    return t
+
+
+def finish_lookups(result, done=None):
+    """Keep reading what a plan didn't get in time, so it's cached for the next plan here.
+    `done` (see `_keep_trying`) can put it in this one with `apply_late`."""
+    if result.missing:
+        _keep_trying(result.missing, LATE_WAITS_S, done)
+
+
+def apply_late(result, got: dict, ride_type="road"):
+    """Fill in a finished plan's road checks from lookups that came in late. The routes,
+    their order and the effort placements stay as they were."""
+    cands = {id(c): c for c in [*result.ranked, *(o.candidate for o in result.options)]}
+    for c in cands.values():
+        if c.road_checks is None:
+            c.road_checks = surface.RoadChecks()
+        src = got.get("traffic")
+        if src is not None and src.covers(c.coords):
+            _set_traffic(c, src)
+            c.road_checks.fast = src
+        if "stops" in got:
+            c.road_checks.hazards = got["stops"]
+        if "service" in got:
+            _set_service(c, got["service"], ride_type)
+    if "traffic" in got:
+        result.unknown = result.unknown - {"traffic"}
+    for o in result.options:
+        if result.workout is not None:
+            workout_mod.rate_roads(o.candidate, result.wind, result.speed_mph)
+        if result.target_km is None:
+            o.reasons = engine.scoring._option_reasons(o.candidate, result.wind, ride_type)
+    if result.target_km is not None and result.options:
+        engine.scoring.relabel_options(result.options, result.wind, ride_type,
+                                       result.target_km, result.duration_min)
+    for name in got:
+        start, after = LATE_NOTES[name]
+        result.notes[:] = [after if n.startswith(start) else n for n in result.notes]
+        result.missing.pop(name, None)
+
+
+def preload_areas(points, target_km=60.0):
+    """Read the roads around these starts in the background, so the first plan from one
+    has them. A stored read is reused; starts close together share one."""
+    groups: list = []
+    for p in points:
+        g = next((g for g in groups if engine._haversine_km(g[0], p) <= PRELOAD_SHARE_KM), None)
+        groups.append([p]) if g is None else g.append(p)
+
+    def read(g):
+        reach = target_km * FAST_REACH_FRAC + 1.0 + max(engine._haversine_km(g[0], p) for p in g)
+        return lambda: surface.fast_roads_near(*g[0], reach)
+    if groups:                                   # numbered: a home address stays off the log
+        return _keep_trying({f"roads near saved starts {k + 1}": read(g)
+                             for k, g in enumerate(groups)}, PRELOAD_WAITS_S)
+
+
+PRELOAD_SHARE_KM = 10.0
 
 
 def _start_fast_roads(lat, lng, target_km):
@@ -1270,9 +1432,10 @@ def _apply_fast_roads(cands, job=None, wait_s=None):
             src = surface.cached_fast_roads(*surface._bbox(pts),
                                             deadline_s=15 if job is not None else 30)
     except concurrent.futures.TimeoutError:
-        return ("traffic: speed limits are still loading, so this plan is ranked on "
-                "road type only (the next plan here will have them)"), None
-    except Exception:                                     # Overpass down / slow
+        log.warning("traffic lookup: not back after waiting %.0f s", wait_s or FAST_WAIT_S)
+        return TRAFFIC_LATE, None
+    except Exception as exc:                              # Overpass down / slow
+        log.warning("traffic lookup failed: %s: %s", type(exc).__name__, str(exc)[:200])
         return ("traffic: couldn't check speed limits right now (OpenStreetMap "
                 "lookup failed); ranked on road type only"), None
     for c in cands:
@@ -1292,9 +1455,11 @@ def _apply_service_roads(cands, job, ride_type, wait_s=SERVICE_WAIT_S):
         src = job.result(timeout=wait_s)
     except concurrent.futures.TimeoutError:
         job.add_done_callback(lambda f: f.exception())   # finishes into the cache
-        return ("roads: the parking-lot / service-road check was still loading, so "
-                "this plan doesn't avoid them (the next plan here will)"), None
-    except Exception:
+        log.warning("service-road lookup: not back after waiting %.0f s", wait_s)
+        return SERVICE_LATE, None
+    except Exception as exc:
+        log.warning("service-road lookup failed: %s: %s", type(exc).__name__,
+                    str(exc)[:200])
         return ("roads: couldn't check for parking lots / service roads right now "
                 "(OpenStreetMap lookup failed)"), None
     for c in cands:

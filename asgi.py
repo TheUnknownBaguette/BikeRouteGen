@@ -39,6 +39,8 @@ def create_app(secret: str | None = None) -> Starlette:
         @contextlib.asynccontextmanager
         async def lifespan(_app):
             async with manager.run():
+                if os.environ.get("RENDER"):          # set by the host, not on a laptop
+                    mcp_server.preload_starts()
                 yield
     elif secret:
         webapp.app.logger.warning("MCP_SECRET is set but too short or has odd characters "

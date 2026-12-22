@@ -154,10 +154,13 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
     inputs["distance"] = round(result.distance, 1)
-    view = webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],
+    return {"result": result, "view": _view(plan_id, result, inputs)}
+
+
+def _view(plan_id: str, result, inputs: dict) -> dict:
+    return webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],
                                 pace=inputs["pace"], distance=inputs["distance"],
                                 token=plan_id)
-    return {"result": result, "view": view}
 
 
 def _run_fit(plan_id: str, inputs: dict) -> dict:
@@ -179,10 +182,7 @@ def _run_fit(plan_id: str, inputs: dict) -> dict:
                                ride_type=inputs["ride_type"],
                                lookup_wait_s=LOOKUP_WAIT_S, surface_known=surf)
     inputs["distance"] = round(c.distance_km / 1.609344, 1)
-    view = webapp.build_results(result, unit="mi", ride_type=inputs["ride_type"],
-                                pace=inputs["pace"], distance=inputs["distance"],
-                                token=plan_id)
-    return {"result": result, "view": view}
+    return {"result": result, "view": _view(plan_id, result, inputs)}
 
 
 SEND_THE_FILE = ("Export it from Ride with GPS and send the GPX or TCX text instead "
@@ -241,29 +241,101 @@ LINK_SLOT = "ridewithgps.com/routes/0000000000"
 
 def _record(plan_id: str, job: dict) -> dict:
     """A finished plan as plain data: its summary and, per option, the route, its files
-    and names. Made once per plan and kept in the store."""
+    and names. Kept in the store; made again only when late road checks come in."""
     with job["lock"]:
         if "record" not in job:
-            out = job["future"].result()
-            result, view, inputs = out["result"], out["view"], job["inputs"]
-            options = []
-            for i in range(len(result.options)):
-                c, card = view["order"][i], view["routes"][i]
-                options.append({
-                    "route": existing.to_dict(c), "rwgps_url": inputs["rwgps"].get(i, ""),
-                    "surface_known": "surface" not in result.unknown,
-                    "rw_name": card["rw_name"], "rw_desc": card["rw_desc"],
-                    "dlname": card["dlname"].rsplit(".", 1)[0],
-                    **{f: _course_text(result, c, card, f, inputs) for f in ("gpx", "tcx")},
-                    "linked_workout": workoutmod.intervals_text(
-                        c, result.wind, result.workout, result.speed_mph,
-                        route_name=card["rw_name"], route_link=LINK_SLOT,
-                        start_name=result.location_label)})
-            job["record"] = {"summary": _summary(plan_id, job), "options": options,
-                             "label": result.location_label,
-                             "ride_type": inputs["ride_type"], "start": inputs["start"]}
+            job["record"] = _make_record(plan_id, job)
             store.put_later({f"plan:{plan_id}": job["record"]}, STORED_TTL_S)
         return job["record"]
+
+
+def _make_record(plan_id: str, job: dict) -> dict:
+    out = job["future"].result()
+    result, view, inputs = out["result"], out["view"], job["inputs"]
+    options = []
+    for i in range(len(result.options)):
+        c, card = view["order"][i], view["routes"][i]
+        options.append({
+            "route": existing.to_dict(c), "rwgps_url": inputs["rwgps"].get(i, ""),
+            "surface_known": "surface" not in result.unknown,
+            "rw_name": card["rw_name"], "rw_desc": card["rw_desc"],
+            "dlname": card["dlname"].rsplit(".", 1)[0],
+            **{f: _course_text(result, c, card, f, inputs) for f in ("gpx", "tcx")},
+            "linked_workout": workoutmod.intervals_text(
+                c, result.wind, result.workout, result.speed_mph,
+                route_name=card["rw_name"], route_link=LINK_SLOT,
+                start_name=result.location_label)})
+    return {"summary": _summary(plan_id, job), "options": options,
+            "label": result.location_label,
+            "ride_type": inputs["ride_type"], "start": inputs["start"]}
+
+
+# --------------------------------------------------------------------------- #
+# Road checks that weren't back in time: kept trying for, then put in the plan
+# --------------------------------------------------------------------------- #
+CHECK_NAMES = {"traffic": "speed_limits", "stops": "stops_lights_rail"}
+CHECKS_LOADING = ("Some road checks are still being looked up in the background "
+                  "(OpenStreetMap is slow). Call get_plan with this plan_id again in a "
+                  "minute or two to get them.")
+CHECKS_CAME_LATE = ("Road checks marked loaded_late came in after the routes were ranked and "
+                    "are now filled in here. They're cached, so planning again will rank with "
+                    "them.")
+CHECKS_FAILED = ("OpenStreetMap didn't answer for the checks marked failed, so those are "
+                 "unknown. Planning again later will ask again.")
+
+
+def _late_states(job: dict) -> dict:
+    """Lookup name -> loading / loaded_late / failed, for those not back in time."""
+    return job.setdefault("late", {k: "loading" for k in job["future"].result()["result"].missing})
+
+
+def _road_checks(late: dict, workout: bool) -> dict:
+    out = {label: late.get(name, "loaded") for name, label in CHECK_NAMES.items()
+           if name != "stops" or workout}
+    seen = set(out.values())
+    said = [m for state, m in (("loading", CHECKS_LOADING), ("loaded_late", CHECKS_CAME_LATE),
+                               ("failed", CHECKS_FAILED)) if state in seen]
+    if said:
+        out["message"] = " ".join(said)
+    return out
+
+
+def _finish_checks(plan_id: str, job: dict):
+    """Once a plan is done: keep trying for the lookups it's missing, and put them in it."""
+    if job["future"].exception() is not None:
+        return
+    out = job["future"].result()
+    with job["lock"]:
+        if not _late_states(job):
+            return
+
+    def done(got, failed):
+        with job["lock"]:
+            planner.apply_late(out["result"], got, job["inputs"]["ride_type"])
+            job["late"].update({k: "loaded_late" for k in got}, **{k: "failed" for k in failed})
+            out["view"] = _view(plan_id, out["result"], job["inputs"])
+            old = job.pop("record", None)
+            if old is not None:
+                rec = _make_record(plan_id, job)
+                for i, opt in enumerate(old["options"]):       # sent while we waited
+                    if opt["rwgps_url"]:
+                        _set_link(rec, i, opt["rwgps_url"])
+                job["record"] = rec
+                store.put_later({f"plan:{plan_id}": rec}, STORED_TTL_S)
+    planner.finish_lookups(out["result"], done)
+
+
+def _set_link(rec: dict, option: int, url: str):
+    """Put an uploaded option's Ride with GPS link in the plan's record."""
+    opt = rec["options"][option]
+    opt["rwgps_url"] = url
+    rec["summary"]["options"][option]["intervals_workout"] = (
+        opt["linked_workout"].replace(LINK_SLOT, url))
+
+
+def preload_starts():
+    """Warm the road data around the saved starts (at startup on the host)."""
+    return planner.preload_areas([(s["lat"], s["lng"]) for s in saved_starts()])
 
 
 def _stored(plan_id: str) -> dict | None:
@@ -271,7 +343,13 @@ def _stored(plan_id: str) -> dict | None:
     if not PLAN_ID.match(plan_id):
         return None
     rec = store.get(f"plan:{plan_id}")
-    return rec if isinstance(rec, dict) and "options" in rec else None
+    if not isinstance(rec, dict) or "options" not in rec:
+        return None
+    checks = rec["summary"].get("road_checks") or {}
+    if "loading" in checks.values():            # the server restarted while still trying
+        states = {k: "failed" if v == "loading" else v for k, v in checks.items()}
+        rec["summary"]["road_checks"] = {**states, "message": CHECKS_FAILED}
+    return rec
 
 
 def _cafe_dict(stop, when) -> dict | None:
@@ -405,6 +483,8 @@ def _summary(plan_id: str, job: dict) -> dict:
                           if w["known"] else None),
         "wind_warnings": warnings,
         "notes": view["warnings"] + view["notes"],
+        "road_checks": _road_checks(_late_states(job), bool(
+            result.workout is not None and result.workout.efforts)),
         "share_url": share_url,
         **extra,
         "options": options,
@@ -569,6 +649,7 @@ def _submit(run, inputs: dict) -> dict:
     with _lock:
         _plans[plan_id] = job
     _sweep_plans()
+    job["future"].add_done_callback(lambda f: _finish_checks(plan_id, job))
     if store.enabled():             # keep it even if nobody asks again before a deploy
         job["future"].add_done_callback(
             lambda f: _record(plan_id, job) if f.exception() is None else None)
@@ -748,9 +829,11 @@ def send_to_rwgps(
         except webapp.RwgpsSendError as exc:
             return {"status": "error", "error": str(exc)}
         url, note = route["url"], route.get("note", "")
-        opt["rwgps_url"] = url                         # a second send returns this one
-        rec["summary"]["options"][option]["intervals_workout"] = (
-            opt["linked_workout"].replace(LINK_SLOT, url))
+        job = _job(plan_id)
+        if job is not None:                            # late road checks may have remade it
+            rec = _record(plan_id, job)
+            opt = rec["options"][option]
+        _set_link(rec, option, url)                    # a second send returns this one
         store.put_later({f"plan:{plan_id}": rec}, STORED_TTL_S)
         _remember_sent(rec, opt, url)
     out = {"url": url, "intervals_workout": opt["linked_workout"].replace(

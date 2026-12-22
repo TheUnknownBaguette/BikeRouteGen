@@ -263,6 +263,7 @@ def run_plan(plan_id: str, inputs: dict) -> dict:
         shapes=list(webapp.FORM_DEFAULTS["shapes"]), tolerance=3.0, speed=inputs["pace"],
         candidates=10, api_key=webapp._ors_key(club), n_alternatives=2,
         club=club, club_start=inputs["club_start"], lookup_wait_s=LOOKUP_WAIT_S)
+    planner.finish_lookups(result)
     webapp.app.logger.info("discord plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
     view = webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],

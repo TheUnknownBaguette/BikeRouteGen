@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask.logging import default_handler
 
 from windroute import engine, render, planner, rwgps, cues, store
 from windroute import workout as workoutmod
@@ -40,6 +41,12 @@ app = Flask(__name__)
 # Flask's logger inherits WARNING from the root logger outside debug mode, which
 # hid the per-plan "plan ok" line (ORS calls + stage timings). Show INFO and up.
 app.logger.setLevel(logging.INFO)
+# Same for the outside road lookups: how long each took, and why one failed.
+_lookup_log = logging.getLogger("windroute.lookups")
+_lookup_log.setLevel(logging.INFO)
+if not _lookup_log.handlers:
+    _lookup_log.addHandler(default_handler)
+    _lookup_log.propagate = False
 # Cache-buster for our own CSS/JS: changes on every (re)start, i.e. every deploy, so
 # browsers never run a new page against a stale stylesheet or script.
 app.jinja_env.globals["asset_v"] = str(int(time.time()))
@@ -410,6 +417,7 @@ def plan():
     # Observability (Task C2): per-plan ORS usage + process total, so a hosted
     # instance can see how fast it's burning the ~2000/day free-tier quota.
     # Stage timings show where a slow plan spent its time (mostly outside services).
+    planner.finish_lookups(result)          # late road data: have it for the next plan here
     app.logger.info("plan ok: %d ORS calls (process total %d); %s",
                     result.ors_calls, engine.ors_call_total(), result.timing_line())
 

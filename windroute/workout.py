@@ -323,6 +323,15 @@ def road_quality(p: Profile, i, j) -> tuple:
     return "good", "quiet and paved, no stops mapped"
 
 
+def rate_roads(c: Candidate, wind: Wind, speed_mph: float):
+    """Rate the road under each placed effort again, after `c.road_checks` changed."""
+    if c.workout_fit is None or not c.workout_fit.placements:
+        return
+    p = route_profile(c, wind, speed_mph)
+    for pl in c.workout_fit.placements:
+        pl.road_quality, pl.road_note = road_quality(p, pl.i0, pl.i1)
+
+
 def effort_runs(c: Candidate, wind: Wind, workout: Workout, speed_mph: float) -> list:
     """The stretches of `c` some effort could be placed on, as point lists: what's worth
     checking for stops and rough road."""
