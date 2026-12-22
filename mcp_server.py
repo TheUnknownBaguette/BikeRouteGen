@@ -136,7 +136,7 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
         ride_type=inputs["ride_type"], shapes=inputs["shapes"],
         ride_area=inputs["ride_area"], tolerance=inputs["tolerance"],
         speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
-        duration_min=inputs["duration_min"],
+        duration_min=inputs["duration_min"], cafe_stop=inputs["cafe_stop"],
         workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S)
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
@@ -224,6 +224,17 @@ def _status(plan_id: str, job: dict) -> dict:
     return job["summary"]
 
 
+def _cafe_dict(stop, when) -> dict | None:
+    if stop is None:
+        return None
+    return {"name": stop.cafe.name, "distance_mi": round(stop.km / 1.609344, 1),
+            "distance_km": round(stop.km, 1), "on_route": stop.on_route,
+            "off_route_m": 0 if stop.on_route else round(stop.off_km * 1000),
+            "detour_added_mi": round(stop.detour_km / 1.609344, 1),
+            "arrive_about": f"{when + dt.timedelta(hours=stop.hours_in):%H:%M}",
+            "opening_hours": stop.cafe.hours or "unknown"}
+
+
 def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> dict:
     unit = inputs["unit"]
     wk = result.workout
@@ -249,6 +260,8 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         d["est_min"] = round(c.ride_hours * 60)
         d["time_error_min"] = round(c.ride_hours * 60 - result.duration_min)
         d["time_error_pct"] = round(c.time_error * 100, 1)
+    if inputs.get("cafe_stop"):
+        d["cafe"] = _cafe_dict(c.cafe, result.when)
     if wk is not None and wk.efforts:
         d["workout_fits"] = bool(fit and fit.fits)
         d["workout_fit"] = fit.strength if fit else "none"    # strong | weak | none
@@ -365,6 +378,12 @@ class WorkoutIn(BaseModel):
     ftp_w: float | None = Field(None, description="FTP in watts (informational).")
 
 
+class CafeStopIn(BaseModel):
+    after_last_effort: bool = Field(True, description="Only stop once the workout is done.")
+    near_mi: float | None = Field(None, gt=0, le=155, description="Roughly how far into the "
+                                  "ride, miles (default: a bit past half way).")
+
+
 # --------------------------------------------------------------------------- #
 # Server + tools
 # --------------------------------------------------------------------------- #
@@ -419,6 +438,9 @@ def plan_route(
                                       "`unit` (no penalty within it).")] = 3.0,
     workout: Annotated[WorkoutIn | None, Field(description="Structured efforts to fit "
                                                "onto the route.")] = None,
+    cafe_stop: Annotated[CafeStopIn | None, Field(description="Route past a cafe. Each "
+        "option then has `cafe` (name, distance along the route, opening_hours or "
+        "'unknown', arrival time), or null when none is near.")] = None,
 ) -> dict[str, Any]:
     saved = find_start(start)
     if saved is not None:
@@ -449,7 +471,8 @@ def plan_route(
               "start": when, "ride_type": ride_type,
               "shapes": shapes or ["loop", "lollipop", "rectangle"],
               "ride_area": ride_area or direction or None, "tolerance": tolerance,
-              "pace": pace, "workout": wk, "rwgps": {}}
+              "pace": pace, "workout": wk, "rwgps": {},
+              "cafe_stop": cafe_stop.model_dump() if cafe_stop is not None else None}
     return _submit(_run_plan, inputs)
 
 

@@ -143,6 +143,7 @@ class Candidate:
     road_checks: object = None  # surface.RoadChecks: what OSM says about the roads an
                                 # effort could use (workout plans only; None = not read)
     workout_fit: object = None  # workout.WorkoutFit when planned with a workout
+    cafe: object = None         # cafes.Stop when the plan asked for a cafe stop
 
     @property
     def traffic_frac(self) -> float:

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from dateutil import parser as dateparser
 
 from . import engine, exposure, surface, zones, regions, learn, naming
+from . import cafes as cafes_mod
 from . import existing
 from . import workout as workout_mod
 from .club import OWN_START
@@ -85,7 +86,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
                 workout=None, lookup_wait_s=None, open_country=True,
-                duration_min=None) -> PlanResult:
+                duration_min=None, cafe_stop=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -126,6 +127,10 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     more than TIME_TOLERANCE off rank lower, and `Candidate.time_error` says how far off
     each is. Costs at most TIME_RETRIES extra candidates' routing calls.
 
+    `cafe_stop` ({"after_last_effort": bool, "near_mi": number}) asks for a cafe on the
+    way (`cafes.py`): routes that pass one come first, and a shown route with one just off
+    the line is re-routed past it (one routing call each). `Candidate.cafe` is the stop.
+
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
     each route carries `workout_fit` (placements). No efforts (None or
@@ -143,6 +148,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     else:
         shape_list = [str(s).strip().lower() for s in shapes if str(s).strip()]
     to_km = 1.609344 if unit.lower().startswith("mi") else 1.0
+    cafe_ask = cafes_mod.parse_ask(cafe_stop)
     if (distance is None) == (duration_min is None):
         raise ValueError("Give either a distance or a ride time, not both.")
     if duration_min is not None:
@@ -190,6 +196,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     # Land cover for wind exposure: one ~1 s image, also independent of the wind.
     exposure_job = (_background.submit(exposure.exposure_for, lat, lng, target_km)
                     if wind_exposure else None)
+    cafe_job = (_background.submit(cafes_mod.cafes_near, lat, lng, target_km / 2.0)
+                if cafe_ask is not None else None)
     sw.lap("geocode")
     wind = engine.get_wind(lat, lng, when, radius_km=target_km)
     if not wind.known:
@@ -420,15 +428,29 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
             notes.append(note)
         sw.lap("effort_roads")
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
-        options = _workout_options(_on_time(ranked, n_alternatives), wind, ride_type, target_km, n_alternatives,
+        pool = _on_time(ranked, n_alternatives)
+        if cafe_job is not None:
+            pool = _with_cafe(pool, cafe_job, cafe_ask, n_alternatives, notes, efforts=True)
+        options = _workout_options(pool, wind, ride_type, target_km, n_alternatives,
                                    notes)
         if not any(c.workout_fit.fits for c in ranked):
             closest = workout_mod.closest_fits(ranked, wind, workout, speed_mph)
         sw.lap("workout")
     else:
-        options = engine.select_route_options(_on_time(ranked, n_alternatives), wind,
-                                              ride_type, target_km,
+        pool = _on_time(ranked, n_alternatives)
+        if cafe_job is not None:
+            pool = _with_cafe(pool, cafe_job, cafe_ask, n_alternatives, notes)
+        options = engine.select_route_options(pool, wind, ride_type, target_km,
                                               n_alternatives=n_alternatives)
+    if cafe_ask is not None:
+        def rescore(c):
+            engine.evaluate([c], wind, ride_type, target_km, tolerance_km, weights=weights,
+                            busy_baseline=busy_baseline, speed_mph=speed_mph)
+            if duration_min is not None:
+                _rank_by_time([c], wind, speed_mph, duration_min)
+        ranked = _ride_past_cafes(options, ranked, cafe_ask, api_key, ride_type, wind,
+                                  workout, speed_mph, rescore)
+        sw.lap("cafe")
     if duration_min is not None and options and abs(
             options[0].candidate.time_error) > TIME_TOLERANCE:
         notes.append(f"time: no route came within {TIME_TOLERANCE * 100:.0f}% of "
@@ -504,6 +526,68 @@ def _on_time(ranked, n_alternatives) -> list:
     fits = any(workout_mod.fits(c) for c in good) or not any(
         workout_mod.fits(c) for c in ranked)
     return good if len(good) > n_alternatives and fits else ranked
+
+
+CAFE_WAIT_S = 6.0              # wait at most this much longer for the cafe lookup
+
+
+def _with_cafe(pool, job, ask, n_alternatives, notes, efforts=False) -> list:
+    """The routes to pick options from when a cafe stop was asked for: those with one on
+    or just off the line, when there are enough; else those first. A route that fits the
+    workout is never dropped for one that doesn't."""
+    try:
+        found = job.result(timeout=CAFE_WAIT_S)
+    except Exception:                                    # busy servers: plan without it
+        notes.append("cafe: couldn't look up cafes just now, so no stop was planned "
+                     "(asking again usually works)")
+        return pool
+    for c in pool:
+        c.cafe = cafes_mod.best_stop(c, found, ask)
+    have = [c for c in pool if c.cafe is not None]
+    if not have:
+        notes.append("cafe: none mapped on or near these routes"
+                     + (" after the last effort" if ask.after_last_effort and efforts
+                        else ""))
+        return pool
+    if any(workout_mod.fits(c) for c in pool) and not any(workout_mod.fits(c) for c in have):
+        notes.append("cafe: the routes that fit the workout pass no cafe")
+        return pool
+    if len(have) > n_alternatives:
+        return have
+    return have + [c for c in pool if c.cafe is None]
+
+
+def _ride_past_cafes(options, ranked, ask, api_key, ride_type, wind, workout, speed_mph,
+                     rescore) -> list:
+    """Re-route each shown option past its cafe when that's off the line, and set the
+    riding time to it. Returns `ranked` with the re-routed ones swapped in."""
+    swapped = {}
+    for o in options:
+        c = o.candidate
+        if c.cafe is None:
+            continue
+        if not c.cafe.on_route:
+            try:
+                got = cafes_mod.detour(c, c.cafe, ask, api_key, ride_type)
+            except (RuntimeError, ValueError):           # rate limit / no way through
+                got = None
+            if got is not None:
+                new, stop = got
+                rescore(new)
+                # everything up to the detour is unchanged, so efforts before it stand;
+                # otherwise place them again, and keep the old route if they no longer fit
+                keep = True
+                if workout is not None and workout.efforts and not (
+                        ask.after_last_effort and workout_mod.fits(c)):
+                    new.workout_fit = workout_mod.fit_workout(new, wind, workout, speed_mph)
+                    keep = new.workout_fit.fits or not workout_mod.fits(c)
+                if keep:
+                    new.cafe = stop
+                    swapped[id(c)] = o.candidate = c = new
+        i = next((k for k, km in enumerate(cafes_mod._cum(c.coords)) if km >= c.cafe.km), 1)
+        c.cafe = replace(c.cafe, hours_in=_full_ride_hours(
+            replace(c, coords=c.coords[:max(2, i + 1)]), wind, speed_mph))
+    return [swapped.get(id(c), c) for c in ranked]
 
 
 def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=None,
