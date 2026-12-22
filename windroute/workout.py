@@ -31,7 +31,9 @@ from dataclasses import dataclass, field, replace
 from .cues import make_cues, shown
 from .geometry import _bearing, _haversine_km, _polyline_km
 from .models import Candidate, Wind
+from .routing import BUSY_WAYTYPES, PATH_WAYTYPES, SUIT_POOR_MAX
 from .scoring import _MPH_TO_KMH, _steady_field, ground_speed_mph
+from .surface import HAZARD_SAME_KM
 
 PREFERS = ("headwind", "any", "climb", "flat")
 STEP_KM = 0.1                 # routes are re-sampled to this spacing for the search
@@ -43,6 +45,15 @@ CALM_MPH = 3.0                # ... unless the day is calm (mean wind met below 
 STRONG_HEADWIND_FRAC = 0.4   # felt headwind / wind met below this = a weak headwind fit
 MIN_STEP_KM = 1.0            # an Endurance step shorter than this merges into the warm-up
 SHELTER_COST = 0.3            # town / woods (sheltered land) cost this per unit of fit
+# Roads under an effort: what a window loses for what's on it (quality is -1..1), so a
+# clean road wins unless it's the only one that fits.
+STOP_COST = {"stop sign": 0.12, "traffic light": 0.15, "rail crossing": 0.2}
+STOP_COST_MAX = 0.8
+BUSY_COST = 0.5
+ROUGH_COST = 0.8
+NOT_ROAD_MAX_KM = 0.1         # path / unnamed way allowed inside a window (map noise)
+END_FREE_KM = 0.05            # a stop right where the effort starts or ends is harmless
+KNOWN_FRAC = 0.8              # share of an effort's road that must be checked to say "good"
 W_EFFORT = 0.6                # route-score bonus per unit of mean effort quality (-1..1)
 
 # Step targets, matched to how the owner writes distance workouts in Intervals.icu.
@@ -142,6 +153,13 @@ class Profile:
     cues: list                # the route's cue sheet (make_cues on the ORIGINAL coords)
     speed_mph: float
     wind_known: bool
+    not_road: list = None     # cumulative km on paths / unnamed ways, up to each point
+    busy: list = None         # cumulative km on busy roads ...
+    busy_known: list = None   # ... and where that could be told
+    rough: list = None        # cumulative km unpaved or rough ...
+    paved_known: list = None  # ... and known to be paved
+    checked: list = None      # cumulative km covered by the stop / light / rail read
+    stops: list = field(default_factory=list)     # [(km, kind)] in riding order
     windows: dict = field(default_factory=dict)   # `_windows` answers already worked out
 
 
@@ -205,8 +223,119 @@ def route_profile(c: Candidate, wind: Wind, speed_mph: float) -> Profile:
         t.append(t[-1] + d / (ground_speed_mph(speed_mph, r * fac) * _MPH_TO_KMH))
     for arr in (hw, raw, met, shelter, brg):
         arr.append(arr[-1] if arr else 0.0)
-    return Profile(pts, km, t, hw, raw, met, shelter, ele, names, brg, breaks, cue_list,
-                   speed_mph, fld is not None)
+    p = Profile(pts, km, t, hw, raw, met, shelter, ele, names, brg, breaks, cue_list,
+                speed_mph, fld is not None)
+    _read_roads(p, c)
+    return p
+
+
+# "Old Plank Road Trail": only for routes read from a file, where the router's own way
+# type isn't there to say (plenty of suburban streets are called "... Trail").
+_TRAIL = re.compile(r"\b(trail|greenway|bikeway|bike path|path|towpath)\b", re.I)
+
+
+def _read_roads(p: Profile, c: Candidate):
+    """Fill in the profile's running totals of what kind of road is underneath."""
+    checks = getattr(c, "road_checks", None)
+    fast = checks.fast if checks else None
+    hazards = checks.hazards if checks else None
+    named = c.names_known and any(shown(n) or getattr(n, "waytype", None) is not None
+                                  for n in p.names)
+    keys = ("not_road", "busy", "busy_known", "rough", "paved_known", "checked")
+    run = {k: [0.0] for k in keys}
+    seen: dict = {}
+    for i, (a, b) in enumerate(zip(p.pts, p.pts[1:])):
+        d, n = p.km[i + 1] - p.km[i], p.names[i]
+        waytype, suit = getattr(n, "waytype", None), getattr(n, "suit", None)
+        paved = getattr(n, "paved", None)
+        if paved is None and checks and checks.paved:
+            paved = True
+        name = shown(n)
+        off = named and (not name.strip() or waytype in PATH_WAYTYPES
+                         or (waytype is None and bool(_TRAIL.search(name))))
+        busy = waytype in BUSY_WAYTYPES or (suit is not None and suit <= SUIT_POOR_MAX)
+        known = waytype is not None
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        if fast is not None and name and fast.covers([mid]):
+            road = fast.kind(mid, name)
+            busy, known = busy or road.fast or bool(road.tier), True
+        rough, covered = paved is False, hazards is not None and hazards.covers(mid)
+        if covered:
+            rough = rough or hazards.rough(a, b)
+            for q in hazards.on(a, b):
+                if q not in seen:
+                    seen[q] = p.km[i]
+        for k, hit in zip(keys, (off, busy, known, rough, paved is True and not rough,
+                                 covered)):
+            run[k].append(run[k][-1] + (d if hit else 0.0))
+    for k in keys:
+        setattr(p, k, run[k])
+    last: dict = {}
+    for (_, _, kind), km in sorted(seen.items(), key=lambda kv: kv[1]):
+        if km - last.get(kind, -1.0) > HAZARD_SAME_KM * 2:     # one junction, one stop
+            p.stops.append((km, kind))
+        last[kind] = km
+
+
+def _stops_in(p: Profile, i, j) -> list:
+    lo, hi = p.km[i] + END_FREE_KM, p.km[j] - END_FREE_KM - STEP_KM
+    return [kind for km, kind in p.stops if lo <= km <= hi]
+
+
+def _road_cost(p: Profile, i, j) -> float:
+    """What the road under a window takes off its quality (0 = nothing found)."""
+    km = max(p.km[j] - p.km[i], 1e-6)
+    stops = sum(STOP_COST[k] for k in _stops_in(p, i, j))
+    return (min(stops, STOP_COST_MAX) + BUSY_COST * (p.busy[j] - p.busy[i]) / km
+            + ROUGH_COST * (p.rough[j] - p.rough[i]) / km)
+
+
+def road_quality(p: Profile, i, j) -> tuple:
+    """('good' | 'ok' | 'poor' | 'unknown', short note) for the road under a window.
+    'good' needs evidence: traffic, surface and stops all checked with nothing found."""
+    km = max(p.km[j] - p.km[i], 1e-6)
+    share = lambda arr: (arr[j] - arr[i]) / km
+    busy, rough, kinds = share(p.busy), share(p.rough), _stops_in(p, i, j)
+    said, poor = [], False
+    if busy >= 0.05:
+        said.append(f"busy road for {busy * 100:.0f}%")
+        poor = poor or busy >= 0.25
+    if rough >= 0.05:
+        said.append(f"rough or unpaved for {rough * 100:.0f}%")
+        poor = poor or rough >= 0.1
+    for kind in STOP_COST:
+        n = kinds.count(kind)
+        if n:
+            said.append(f"{n} {kind}{'s' if n > 1 else ''}")
+    poor = poor or len(kinds) >= 3
+    gaps = [word for word, arr in (("traffic", p.busy_known), ("surface", p.paved_known),
+                                   ("stop signs and lights", p.checked))
+            if share(arr) + (rough if word == "surface" else 0.0) < KNOWN_FRAC]
+    if gaps:
+        said.append(f"{', '.join(gaps)} not known")
+    if poor:
+        return "poor", "; ".join(said)
+    if gaps:
+        return "unknown", "; ".join(said)
+    if said:
+        return "ok", "; ".join(said)
+    return "good", "quiet and paved, no stops mapped"
+
+
+def effort_runs(c: Candidate, wind: Wind, workout: Workout, speed_mph: float) -> list:
+    """The stretches of `c` some effort could be placed on, as point lists: what's worth
+    checking for stops and rough road."""
+    p = route_profile(c, wind, speed_mph)
+    last_km = p.km[-1] - COOLDOWN_KM - END_BUFFER_KM
+    spans = sorted((i, j) for e in workout.efforts
+                   for i, j, _ in _windows(p, e, workout.warmup_min / 60.0, last_km))
+    runs: list = []
+    for i, j in spans:
+        if runs and i <= runs[-1][1]:
+            runs[-1][1] = max(runs[-1][1], j)
+        else:
+            runs.append([i, j])
+    return [p.pts[i:j + 1] for i, j in runs]
 
 
 def effort_speed_mph(base_mph: float, pct: float) -> float:
@@ -245,6 +374,8 @@ class Placement:
     lng: float = 0.0
     end_lat: float = 0.0
     end_lng: float = 0.0
+    road_quality: str = "unknown"     # good | ok | poor | unknown (`road_quality`)
+    road_note: str = ""
 
     def to_dict(self):
         return {"label": self.label,
@@ -254,7 +385,8 @@ class Placement:
                 "start_time": _mmss(self.start_min), "end_time": _mmss(self.end_min),
                 "road": self.road or "unnamed road", "direction": self.direction,
                 "headwind_mph": round(self.headwind_mph, 1),
-                "grade_pct": round(self.grade_pct, 1), "until": self.until}
+                "grade_pct": round(self.grade_pct, 1), "until": self.until,
+                "road_quality": self.road_quality, "road_note": self.road_note}
 
 
 @dataclass
@@ -325,6 +457,8 @@ def _find_windows(p: Profile, e: Effort, warm_h: float, last_km: float):
             b += 1
         if b < len(p.breaks) and p.breaks[b] < j:
             continue                                # a sharp turn inside
+        if p.not_road[j] - p.not_road[i] > NOT_ROAD_MAX_KM:
+            continue                                # a path or a nameless way
         felt = _wmean(p.hw, p.km, i, j)
         if e.prefer == "headwind":
             if not calm and felt < HEADWIND_MIN_MPH:
@@ -337,7 +471,7 @@ def _find_windows(p: Profile, e: Effort, warm_h: float, last_km: float):
             q = 1.0 - min(1.0, _abs_grade(p, i, j) / 2.0)
         else:
             q = 0.0
-        q -= SHELTER_COST * _wmean(p.shelter, p.km, i, j)
+        q -= SHELTER_COST * _wmean(p.shelter, p.km, i, j) + _road_cost(p, i, j)
         out.append((i, j, q))
     return out
 
@@ -459,6 +593,7 @@ def _placements(p: Profile, workout: Workout, chain) -> list:
     out = []
     for e, (i0, i1, _) in zip(workout.efforts, chain):
         mean_brg = _mean_bearing(p, i0, i1)
+        rated, why = road_quality(p, i0, i1)
         out.append(Placement(
             label=e.label, start_km=p.km[i0], end_km=p.km[i1],
             start_min=clock[i0] * 60, end_min=clock[i1] * 60,
@@ -466,7 +601,8 @@ def _placements(p: Profile, workout: Workout, chain) -> list:
             headwind_mph=_wmean(p.raw, p.km, i0, i1), grade_pct=_grade(p, i0, i1),
             until=_until(p, i1), i0=i0, i1=i1,
             lat=p.pts[i0][0], lng=p.pts[i0][1],
-            end_lat=p.pts[i1][0], end_lng=p.pts[i1][1]))
+            end_lat=p.pts[i1][0], end_lng=p.pts[i1][1],
+            road_quality=rated, road_note=why))
     return out
 
 

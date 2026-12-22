@@ -376,7 +376,8 @@ mcp = MCPServer(
 @mcp.tool(description=(
     "Plan a wind-smart bike route. Returns plan_id and, for the recommended route and each "
     "alternative: distance, elevation, est. time, wind summary (headwind/tailwind share), "
-    "road notes, effort placements (when a workout is given), an Intervals.icu workout "
+    "road notes, effort placements (when a workout is given; `road_quality` good / ok / "
+    "poor / unknown with a `road_note`: mention poor or unknown ones to the rider), an Intervals.icu workout "
     "text with distance steps that add up to the route, and a share link to view it on a "
     "map. When no route fits every effort, `closest_fits` lists up to 3 changed workouts "
     "that would fit: nothing was changed, so ask the rider which they want, then resend "

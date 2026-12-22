@@ -368,21 +368,22 @@ class RoadName(str):
     """A road name that also carries ORS's class for the stretch it names.
 
     `waytype` / `suit` are the ORS waytype code and 0-10 bike suitability of the
-    stretch leaving that point (None when ORS sent none). Being a str, it rides
+    stretch leaving that point (None when ORS sent none); `paved` is True / False from
+    its surface code, None when the surface isn't tagged. Being a str, it rides
     along with the coordinates through every splice, reversal and spur cut the
     builders already do for the cue-sheet names, so the planner can later tell
     which stretches the busy / poor / numbered-route checks each claim and charge
     every stretch once.
     """
-    __slots__ = ("waytype", "suit")
+    __slots__ = ("waytype", "suit", "paved")
 
-    def __new__(cls, name, waytype=None, suit=None):
+    def __new__(cls, name, waytype=None, suit=None, paved=None):
         obj = super().__new__(cls, name)
-        obj.waytype, obj.suit = waytype, suit
+        obj.waytype, obj.suit, obj.paved = waytype, suit, paved
         return obj
 
     def __reduce__(self):                          # keep the class info when pickled
-        return (RoadName, (str(self), self.waytype, self.suit))
+        return (RoadName, (str(self), self.waytype, self.suit, self.paved))
 
 
 def _with_road_class(names, extras):
@@ -392,8 +393,11 @@ def _with_road_class(names, extras):
         return names
     wt = _segment_values(extras.get("waytype"), nseg) or [None] * nseg
     suit = _segment_values(extras.get("suitability"), nseg) or [None] * nseg
-    out = [RoadName(n, wt[i], suit[i]) for i, n in enumerate(names[:-1])]
-    out.append(RoadName(names[-1], wt[-1], suit[-1]))  # the end repeats the stretch before
+    surf = _segment_values(extras.get("surface"), nseg) or [None] * nseg
+    paved = [True if s in PAVED_CODES else False if s in UNPAVED_CODES else None
+             for s in surf]
+    out = [RoadName(n, wt[i], suit[i], paved[i]) for i, n in enumerate(names[:-1])]
+    out.append(RoadName(names[-1], wt[-1], suit[-1], paved[-1]))  # the end repeats the stretch before
     return out
 
 

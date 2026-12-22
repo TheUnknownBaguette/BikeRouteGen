@@ -388,6 +388,11 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
 
     closest = []
     if workout is not None and workout.efforts:
+        note = _check_effort_roads(ranked, wind, workout, speed_mph, fast_src,
+                                   read=fast_roads)
+        if note:
+            notes.append(note)
+        sw.lap("effort_roads")
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
         options = _workout_options(ranked, wind, ride_type, target_km, n_alternatives,
                                    notes)
@@ -429,6 +434,8 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
     box = surface._bbox(pts)
     fast_job = (_background.submit(surface.cached_fast_roads, *box)
                 if fast_roads and given.names_known else None)
+    hazard_job = (_background.submit(surface.hazards_for, [pts])
+                  if fast_roads and workout is not None and workout.efforts else None)
     exposure_job = (_background.submit(exposure.exposure_for, lat, lng, km)
                     if wind_exposure else None)
     wind = engine.get_wind(lat, lng, when, radius_km=km)
@@ -456,6 +463,14 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
     engine.evaluate(routes, wind, ride_type, km, km, speed_mph=speed_mph)
     closest = []
     if workout is not None and workout.efforts:
+        note = _check_effort_roads(routes, wind, workout, speed_mph, fast_src,
+                                   read=fast_roads,
+                                   paved=surface_known and given.unpaved_frac == 0
+                                   and given.shape == "route", job=hazard_job,
+                                   wait_s=max(0.5, EFFORT_ROADS_WAIT_S
+                                              - (time.perf_counter() - sw.t0)))
+        if note:
+            notes.append(note)
         workout_mod.apply_workout(routes, wind, workout, speed_mph)
         if not given.workout_fit.fits:
             notes.append(f"workout: this route doesn't fit every effort "
@@ -513,6 +528,35 @@ def _compare_reverse(given, back, why, wind, workout) -> dict:
     text = "; ".join(said) or "no forecast or workout to compare on"
     return {"possible": True, "workout_better": fit_better, "wind_better": wind_better,
             "summary": text[0].upper() + text[1:] + "."}
+
+
+EFFORT_ROADS_WAIT_S = 7.0      # a slower read keeps going and is cached for the next plan
+
+
+def _check_effort_roads(ranked, wind, workout, speed_mph, fast_src, read=True,
+                        paved=False, job=None,
+                        wait_s=None) -> str:
+    """Give each route its `road_checks`: the traffic index the plan already has, plus one
+    small OSM read of the stops, lights, rail crossings and rough road where an effort
+    could go (`job`: that read, already started). Returns a note when that read didn't make it (then those are unknown)."""
+    for c in ranked:
+        c.road_checks = surface.RoadChecks(fast=fast_src, paved=paved)
+    if not read:
+        return ""
+    runs = [r for c in ranked
+            for r in workout_mod.effort_runs(c, wind, workout, speed_mph)]
+    if not runs:
+        return ""
+    job = job or _background.submit(surface.hazards_for, runs)
+    try:
+        found = job.result(timeout=EFFORT_ROADS_WAIT_S if wait_s is None else wait_s)
+    except Exception:                                 # slow, or Overpass is down
+        job.add_done_callback(lambda f: f.exception())
+        return ("roads: couldn't check the efforts for stop signs, lights and rail "
+                "crossings in time, so those are marked unknown")
+    for c in ranked:
+        c.road_checks.hazards = found
+    return ""
 
 
 def _workout_options(ranked, wind, ride_type, target_km, n_alternatives, notes):

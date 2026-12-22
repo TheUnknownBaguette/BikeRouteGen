@@ -19,11 +19,12 @@ import re
 import threading
 import time
 from collections import namedtuple
+from dataclasses import dataclass
 
 import requests
 
 from .geocode import USER_AGENT
-from .geometry import _haversine_km
+from .geometry import _bearing, _haversine_km
 
 log = logging.getLogger("windroute.overpass")
 LOG_EVERY_S = 60.0                        # one warning per mirror per minute at most
@@ -1068,6 +1069,151 @@ def service_roads_for(cands, deadline_s=20) -> ServiceRoads:
         ids = set().union(*(_service_tiles[t][1] for t in tiles if t in _service_tiles))
         ways = [_service_ways[w] for w in ids if w in _service_ways]
     return ServiceRoads().add_ways(ways)
+
+
+# --------------------------------------------------------------------------- #
+# What interrupts an effort: stop signs, lights, rail crossings, rough or unpaved road.
+# Only a workout plan reads this, and only for the ~1 km tiles its straight stretches
+# pass through. OSM is patchy here (many rural stop signs aren't mapped), so an empty
+# answer means "none mapped", never "none there".
+# --------------------------------------------------------------------------- #
+HAZARD_MATCH_M = 6.0          # on the line ridden: a side road's own stop sign is further
+HAZARD_SAME_KM = 0.05         # both sides of one junction count once
+ROUGH_SMOOTHNESS = ("bad", "very_bad", "horrible", "very_horrible", "impassable")
+HAZARD_MAX_TILES = 2 * SERVICE_TILES_PER_QUERY       # two reads at most per plan
+_hazard_tiles: dict = {}      # tile -> (stored_at, points, rough segments)
+_hazard_lock = threading.Lock()
+
+
+def clear_hazard_cache():
+    with _hazard_lock:
+        _hazard_tiles.clear()
+
+
+def _hazard_kind(tags: dict) -> str | None:
+    if tags.get("railway") == "level_crossing":
+        return "rail crossing"
+    if tags.get("highway") == "traffic_signals":
+        return "traffic light"
+    # stop=minor on a junction means only the side roads stop
+    if tags.get("highway") == "stop" and tags.get("stop") != "minor":
+        return "stop sign"
+    return None
+
+
+def _is_rough(tags: dict) -> bool:
+    return ((tags.get("surface") or "") in UNPAVED_SURFACES
+            or (tags.get("smoothness") or "") in ROUGH_SMOOTHNESS)
+
+
+def _strips(tiles) -> list:
+    """Tiles merged into boxes (i0, j0, i1, j1), runs along whichever way leaves fewer:
+    a 10 km straight is one box in the query instead of ten."""
+    def along(axis):
+        out = []
+        for t in sorted(tiles, key=lambda t: (t[axis], t[1 - axis])):
+            if out and out[-1][-1][axis] == t[axis] and out[-1][-1][1 - axis] + 1 == t[1 - axis]:
+                out[-1].append(t)
+            else:
+                out.append([t])
+        return [(*run[0], *run[-1]) for run in out]
+    return min(along(0), along(1), key=len)
+
+
+def _fetch_hazard_tiles(tiles, deadline_s):
+    d = SERVICE_TILE_DEG
+    hw = "|".join(ROAD_HIGHWAYS)
+    rough = "|".join(ROUGH_SMOOTHNESS)
+    dirt = "|".join(sorted(UNPAVED_SURFACES))
+    parts = []
+    for i0, j0, i1, j1 in _strips(tiles):
+        bb = f"({i0 * d:.2f},{j0 * d:.2f},{(i1 + 1) * d:.2f},{(j1 + 1) * d:.2f})"
+        parts.append(f'node["highway"~"^(stop|traffic_signals)$"]{bb};'
+                     f'node["railway"="level_crossing"]{bb};'
+                     f'way["highway"~"^({hw})$"]["surface"~"^({dirt})$"]{bb};'
+                     f'way["highway"~"^({hw})$"]["smoothness"~"^({rough})$"]{bb};')
+    query = (f"[out:json][timeout:{SERVICE_QUERY_S}][maxsize:{FAST_MAXSIZE}];("
+             + "".join(parts) + ");out tags geom;")
+    found = {t: ([], []) for t in tiles}
+    for el in overpass_json(query, SERVICE_QUERY_S, deadline_s=deadline_s,
+                            hedge_s=FAST_HEDGE_S):
+        tags = el.get("tags", {})
+        if el.get("type") == "node" or "lat" in el:
+            kind = _hazard_kind(tags)
+            t = (int(el["lat"] // d), int(el["lon"] // d))
+            if kind and t in found:
+                found[t][0].append((el["lat"], el["lon"], kind))
+        elif _is_rough(tags):
+            geom = [(g["lat"], g["lon"]) for g in el.get("geometry") or [] if g]
+            for a, b in zip(geom, geom[1:]):
+                for t in _cells_along(a, b, d):
+                    if t in found:
+                        found[t][1].append((a, b))
+    now = time.time()
+    with _hazard_lock:
+        for t, (points, segs) in found.items():
+            _hazard_tiles[t] = (now, points, segs)
+        while len(_hazard_tiles) > SERVICE_TILE_MAX:
+            del _hazard_tiles[min(_hazard_tiles, key=lambda k: _hazard_tiles[k][0])]
+
+
+class Hazards:
+    """What `hazards_for` read, over the tiles it covers."""
+
+    def __init__(self, tiles: dict):
+        self.tiles = tiles            # tile -> (points, rough segments)
+
+    def covers(self, p) -> bool:
+        return (int(p[0] // SERVICE_TILE_DEG), int(p[1] // SERVICE_TILE_DEG)) in self.tiles
+
+    def _near(self, a, b, which):
+        pad = SERVICE_MATCH_M / 111_000.0
+        cells = set()
+        for dla in (-pad, pad):
+            for dlo in (-pad, pad):
+                cells |= _cells_along((a[0] + dla, a[1] + dlo), (b[0] + dla, b[1] + dlo),
+                                      SERVICE_TILE_DEG)
+        for t in cells:
+            yield from self.tiles.get(t, ((), ()))[which]
+
+    def on(self, a, b) -> set:
+        """{(lat, lng, kind)} sitting on the stretch a-b."""
+        return {q for q in self._near(a, b, 0)
+                if _pt_seg_dist_m(q[:2], a, b) <= HAZARD_MATCH_M}
+
+    def rough(self, a, b) -> bool:
+        """True when the stretch a-b runs along an unpaved or rough road (both ends on
+        it, so crossing one doesn't count)."""
+        return any(_pt_seg_dist_m(mid, s, e) <= SERVICE_MATCH_M
+                   and abs(math.cos(math.radians(_bearing(a, b) - _bearing(s, e)))) > 0.9
+                   for mid in (((a[0] + b[0]) / 2, (a[1] + b[1]) / 2),)
+                   for s, e in self._near(a, b, 1))
+
+
+def hazards_for(runs, deadline_s=15) -> Hazards:
+    """Hazards along these point lists (most wanted first; past HAZARD_MAX_TILES the rest
+    stay uncovered = unknown), from the tile cache or at most two Overpass reads."""
+    tiles: dict = {}
+    for run in runs:
+        for t in _tiles_for_runs([run]):
+            if len(tiles) < HAZARD_MAX_TILES:
+                tiles.setdefault(t)
+    now = time.time()
+    with _hazard_lock:
+        missing = [t for t in tiles if t not in _hazard_tiles
+                   or now - _hazard_tiles[t][0] > SERVICE_TILE_TTL_S]
+    for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
+        _fetch_hazard_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
+    with _hazard_lock:
+        return Hazards({t: _hazard_tiles[t][1:] for t in tiles if t in _hazard_tiles})
+
+
+@dataclass
+class RoadChecks:
+    """What's known about a route's roads beyond the router's own classes."""
+    fast: FastRoads | None = None     # speed limits / numbered routes
+    hazards: Hazards | None = None    # stops, lights, rail crossings, rough road
+    paved: bool = False               # the whole route is known to be paved
 
 
 # Speed limits barely change, so one area's index is reused for a day by every plan
