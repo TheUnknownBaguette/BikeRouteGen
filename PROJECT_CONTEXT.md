@@ -976,10 +976,10 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     at a time, each cached and stored; retries ask only for missing tiles the routes pass
     through; a tile that's too big is read in quarters; `OverpassTooBig` never marks a
     mirror sick; two failures with nothing read ends the try.
-  - **Routing calls (Dec 22):** OpenRouteService allows 40 a minute. Two plans at once went
+  - **Routing calls (Dec 22):** OpenRouteService allows 30 a minute (measured). Two plans at once went
     over it and a refused route was dropped silently (it cost a live test its best route).
-    `routing._wait_for_ors_turn` spaces calls (38/min per key), a 429 waits and retries (45 s
-    in all), identical calls share one answer for an hour, and what's still lost is logged
+    `routing._wait_for_ors_turn` spaces calls (28/min per key), a 429 holds all calls while one
+    at a time tests whether it's over (none waits past 60 s into its plan), identical calls share one answer for an hour, and what's still lost is logged
     and put in the plan's notes ("routes: ...").
   - **Light wind and mazes (Dec 22, owner's request):** `scoring.for_light_wind` halves the
     wind weight, doubles turns and raises busy roads 1.5x at a mean of 6 mph or less, fading

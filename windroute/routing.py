@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import contextvars
 import logging
 import math
 import threading
@@ -47,16 +48,21 @@ ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions/{profile}/geojs
 
 log = logging.getLogger("windroute.lookups")
 
-# The free plan allows 40 routing calls a minute. Two plans at once ask for more, and until
-# 2026-12-22 a route whose call was refused was dropped without a word (the best one of a
-# live test). So calls are spaced to stay under the limit, a refused one waits and asks
-# again, and the same call is answered from memory for a while.
-ORS_PER_MIN = 38
-ORS_MAX_WAIT_S = 45.0                 # longest a call waits in all, turns and pauses together
-ORS_BACKOFF_S = (2.5, 8.0, 20.0)      # pauses after a 429
+# The free plan allows 30 routing calls a minute (measured 2026-12-22; its headers only show
+# the daily count), then refuses everything until ~60 s after the first of them. A cafe plan
+# can need 40, two plans at once more, and a route whose call was refused used to be dropped
+# without a word (the best one of a live test). So calls are spaced to stay under the limit,
+# a refusal holds every call back while one at a time tests whether it's over (the key may
+# be in use elsewhere too), and the same call is answered from memory for a while.
+ORS_PER_MIN = 28
+ORS_MAX_WAIT_S = 65.0                 # longest a call waits: a refusal is over by then
+ORS_PLAN_WAIT_S = 60.0                # no call waits past this long after its plan began
+ORS_HOLD_S = 5.0                      # between tests of whether a refusal is over
 ORS_CACHE_S = 3600.0
 ORS_CACHE_MAX = 120                   # legs; ~0.2 MB each
 _ors_times: dict = {}                 # api key -> deque of when its last calls went out
+_ors_hold: dict = {}                  # api key -> refused: no call before then
+ors_deadline = contextvars.ContextVar("ors_deadline", default=None)    # per plan
 _ors_cache: dict = {}                 # (profile, points) -> (when, Future of the leg)
 _ors_lock = threading.Lock()
 
@@ -65,21 +71,38 @@ def clear_ors_cache():
     with _ors_lock:
         _ors_cache.clear()
         _ors_times.clear()
+        _ors_hold.clear()
 
 
-def _wait_for_ors_turn(api_key, end):
-    """Hold a call back while the last minute's calls are at the limit (till `end` at most)."""
+def _wait_for_ors_turn(api_key, end) -> bool:
+    """Hold a call back until it should be let through. False when that won't be by `end`:
+    it may still try once, right away."""
     while True:
         now = time.monotonic()
         with _ors_lock:
             sent = _ors_times.setdefault(api_key, collections.deque())
             while sent and now - sent[0] >= 60.0:
                 sent.popleft()
-            if len(sent) < ORS_PER_MIN or now >= end:
+            hold = _ors_hold.get(api_key)
+            wait = max(0.0 if hold is None else hold - now,
+                       60.0 - (now - sent[0]) if len(sent) >= ORS_PER_MIN else 0.0)
+            in_time = now + wait <= end
+            if wait <= 0 or not in_time:
                 sent.append(now)
-                return
-            wait = 60.0 - (now - sent[0])
-        time.sleep(max(0.05, min(wait, end - now)))
+                if hold is not None:                  # this one is the test
+                    _ors_hold[api_key] = max(hold, now + ORS_HOLD_S)
+                return in_time
+        time.sleep(min(wait, 1.0))
+
+
+def _ors_answered(api_key, refused):
+    with _ors_lock:
+        if not refused:
+            _ors_hold.pop(api_key, None)
+            return
+        _ors_hold[api_key] = time.monotonic() + ORS_HOLD_S
+        if _ors_times.get(api_key):
+            _ors_times[api_key].pop()                 # a refused call doesn't count
 
 
 class OrsAccessError(RuntimeError):
@@ -288,15 +311,15 @@ def _fetch_ors_leg(api_key, profile, coordinates, timeout, keep_spurs=False) -> 
 
     _count_ors_call()
     end = time.monotonic() + ORS_MAX_WAIT_S
-    _wait_for_ors_turn(api_key, end)
-    resp = requests.post(url, json=body, headers=headers, timeout=timeout)
-    for pause in ORS_BACKOFF_S:
-        if resp.status_code != 429 or time.monotonic() + pause > end:
-            break
-        log.warning("routing: rate limited; asking again in %.0f s", pause)
-        time.sleep(pause)
-        _wait_for_ors_turn(api_key, end)
+    if ors_deadline.get() is not None:
+        end = min(end, ors_deadline.get())
+    while True:
+        again = _wait_for_ors_turn(api_key, end)
         resp = requests.post(url, json=body, headers=headers, timeout=timeout)
+        _ors_answered(api_key, resp.status_code == 429)
+        if resp.status_code != 429 or not again:
+            break
+        log.warning("routing: rate limited; waiting for it to end")
     _check_ors_access(resp)                      # quota used up / bad key: stop, say so
     resp.raise_for_status()
 
@@ -952,7 +975,7 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
     access_error = None
     rate_limited = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=pool) as ex:
-        futures = {ex.submit(_build, shape, idx): pos
+        futures = {ex.submit(contextvars.copy_context().run, _build, shape, idx): pos
                    for pos, (shape, idx) in enumerate(specs)}
         for fut in concurrent.futures.as_completed(futures):
             if fut.cancelled():                   # skipped after a refused key

@@ -318,6 +318,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                          f"than it does into the wind")
         sw.lap("country")
 
+    engine.routing.ors_deadline.set(time.monotonic() + engine.routing.ORS_PLAN_WAIT_S)
     ors_start = engine.ors_call_total()           # count this plan's routing calls (Task C2)
     lost: list = []                               # routes the service was too busy to send
     cands = engine.generate_candidates(

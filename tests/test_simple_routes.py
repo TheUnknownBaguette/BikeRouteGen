@@ -39,15 +39,17 @@ def _leg(k=0):
 
 @pytest.fixture
 def ors(monkeypatch):
-    """Allows `limit` calls a minute, like the real service; the times calls went out."""
+    """Allows `limit` calls a minute, like the real service (none before `other`: the key is
+    in use elsewhere); the times of the calls it answered."""
     clock, sent = Clock(monkeypatch), []
-    state = {"limit": 40, "refused": 0}
+    state = {"limit": 30, "refused": 0, "other": 0.0}
 
     def post(url, json=None, **k):
-        sent.append(clock.now)
-        if sum(clock.now - t < 60 for t in sent) > state["limit"]:
+        if clock.now < state["other"] or sum(
+                clock.now - t < 60 for t in sent) >= state["limit"]:
             state["refused"] += 1
             return _Resp(429, {"error": "Rate Limit Exceeded"})
+        sent.append(clock.now)
         return _answer(json["coordinates"])
     monkeypatch.setattr(routing.requests, "post", post)
     return clock, sent, state
@@ -59,7 +61,7 @@ def test_calls_past_the_minutes_limit_wait_instead_of_being_refused(ors):
     for k in range(57):                         # what the two live plans asked for together
         _leg(k)
     assert state["refused"] == 0 and len(sent) == 57
-    assert clock.now - t0 >= 15                 # waited (45 s at most each), didn't fail
+    assert 50 <= clock.now - t0 <= 130          # waited, didn't fail
 
 
 def test_a_refused_call_asks_again_but_not_forever(ors):
@@ -68,9 +70,34 @@ def test_a_refused_call_asks_again_but_not_forever(ors):
     t0 = clock.now
     with pytest.raises(requests.HTTPError):
         _leg()
-    assert 2 <= len(sent) <= 4 and clock.now - t0 <= routing.ORS_MAX_WAIT_S
+    assert 5 <= state["refused"] <= 20 and clock.now - t0 <= routing.ORS_MAX_WAIT_S + 1
     state["limit"] = 99
     assert _leg().dist_km == 16.0               # a failure isn't remembered
+
+
+def test_a_minute_of_refusals_is_waited_out_with_few_tests(ors):
+    clock, sent, state = ors
+    state["other"] = clock.now + 58             # used up by something else just before
+    out = []
+    ts = [threading.Thread(target=lambda k=k: out.append(_leg(k))) for k in range(6)]
+    [t.start() for t in ts]
+    [t.join(20) for t in ts]
+    assert len(out) == 6                        # live, all of these were dropped at 45 s
+    assert state["refused"] <= 25               # one test at a time, not all six
+
+
+def test_no_call_waits_past_its_plans_deadline(ors):
+    clock, sent, state = ors
+    state["other"] = clock.now + 500
+    t0 = clock.now
+    token = routing.ors_deadline.set(t0 + 20)
+    try:
+        for k in range(3):                      # the later ones try once and give up
+            with pytest.raises(requests.HTTPError):
+                _leg(k)
+    finally:
+        routing.ors_deadline.reset(token)
+    assert clock.now - t0 <= 21
 
 
 def test_the_same_call_is_answered_from_memory(ors):
