@@ -178,3 +178,17 @@ def test_a_long_straight_is_one_box_in_the_query():
     boxes = surface._strips([(i, 5) for i in range(10)] + [(9, 6), (9, 7)])
     covered = {(i, j) for a, b, c, d in boxes for i in range(a, c + 1) for j in range(b, d + 1)}
     assert len(boxes) <= 3 and covered == {(i, 5) for i in range(10)} | {(9, 6), (9, 7)}
+
+
+def test_between_routes_the_wind_beats_the_road():
+    """Stops choose the place on a route; they don't make a clean road with a worse wind
+    line outrank a better one."""
+    stops = [(*_at(k), "stop sign") for k in (2.5, 3.5, 4.5, 5.5, 6.5)]
+    windy, clean = _named(_out_back(7.5), QUIET), _named(_out_back(7.5), QUIET)
+    _checked(windy, stops), _checked(clean)
+    windy.total_score, clean.total_score = 1.05, 1.0       # a slightly better wind line
+    wk = workout.parse_workout(ONE)
+    ranked = workout.apply_workout([clean, windy], NORTH_WIND, wk, 17.0)
+    assert ranked[0] is windy and windy.workout_fit.placements[0].road_quality == "poor"
+    windy.total_score = clean.total_score = 1.0            # the same: now the road decides
+    assert workout.apply_workout([windy, clean], NORTH_WIND, wk, 17.0)[0] is clean

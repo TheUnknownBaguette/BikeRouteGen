@@ -54,6 +54,7 @@ ROUGH_COST = 0.8
 NOT_ROAD_MAX_KM = 0.1         # path / unnamed way allowed inside a window (map noise)
 END_FREE_KM = 0.05            # a stop right where the effort starts or ends is harmless
 KNOWN_FRAC = 0.8              # share of an effort's road that must be checked to say "good"
+ROAD_TIE = 0.02               # most a route can lose for the roads under its efforts
 W_EFFORT = 0.6                # route-score bonus per unit of mean effort quality (-1..1)
 
 # Step targets, matched to how the owner writes distance workouts in Intervals.icu.
@@ -396,6 +397,7 @@ class WorkoutFit:
     quality: float = 0.0      # mean preference match over the efforts, -1..1
     note: str = ""            # why it doesn't fit, or which efforts fit only weakly
     weak: list = field(default_factory=list)   # labels of efforts with a weak headwind
+    road_cost: float = 0.0    # mean `_road_cost` of the windows; not in `quality`
 
     @property
     def strength(self) -> str:
@@ -541,7 +543,8 @@ def fit_workout(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
         w = back[w]
     chain.reverse()
     places = _placements(p, workout, chain)
-    quality = sum(q for _, _, q in chain) / len(chain)
+    road = sum(_road_cost(p, i0, i1) for i0, i1, _ in chain) / len(chain)
+    quality = sum(q for _, _, q in chain) / len(chain) + road
     weak, why = [], []
     calm = not p.wind_known or (sum(p.met) / max(1, len(p.met))) < CALM_MPH
     for e, (i0, i1, _), pl in zip(workout.efforts, chain, places):
@@ -553,7 +556,8 @@ def fit_workout(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
             weak.append(e.label)
             why.append(f"{e.label} only gets {max(pl.headwind_mph, 0):.0f} mph of headwind "
                        f"in a {met:.0f} mph wind")
-    return WorkoutFit(True, places, quality, note="; ".join(why), weak=weak)
+    return WorkoutFit(True, places, quality, note="; ".join(why), weak=weak,
+                      road_cost=road)
 
 
 def _why_not(workout, k, layers, ws, e) -> str:
@@ -618,6 +622,13 @@ def _mean_bearing(p: Profile, i, j) -> float:
 # --------------------------------------------------------------------------- #
 # Ranking
 # --------------------------------------------------------------------------- #
+def fit_bonus(fit) -> float:
+    """What a fit adds to its route's score. The roads under the efforts choose where on a
+    route they go; between routes the wind decides (owner's rule) and they only break
+    near-ties."""
+    return W_EFFORT * fit.quality - ROAD_TIE * min(1.0, fit.road_cost)
+
+
 def apply_workout(ranked, wind: Wind, workout: Workout, speed_mph: float):
     """Fit the workout on every route, add the effort-fit bonus to its score and
     re-rank: routes that fit every effort first, then by score. Sets `c.workout_fit`.
@@ -630,7 +641,7 @@ def apply_workout(ranked, wind: Wind, workout: Workout, speed_mph: float):
         except Exception as exc:                 # a malformed route must not sink a plan
             c.workout_fit = WorkoutFit(False, note=f"couldn't analyse this route ({exc})")
         if c.workout_fit.fits:
-            c.total_score += W_EFFORT * c.workout_fit.quality
+            c.total_score += fit_bonus(c.workout_fit)
     # fits every effort > fits but with a weak headwind > doesn't fit; then score
     return sorted(ranked, key=lambda c: (c.workout_fit.fits, not c.workout_fit.weak,
                                          c.total_score), reverse=True)
@@ -747,7 +758,7 @@ def closest_fits(cands, wind: Wind, workout: Workout, speed_mph: float) -> list:
                 for c, p in profiles:
                     fit = fit_workout(c, wind, w, speed_mph, p)
                     if fit.fits:
-                        hits.append(((not fit.weak, c.total_score + W_EFFORT * fit.quality),
+                        hits.append(((not fit.weak, c.total_score + fit_bonus(fit)),
                                      change, w, c, fit))
             if hits:
                 _, change, w, c, fit = max(hits, key=lambda h: h[0])

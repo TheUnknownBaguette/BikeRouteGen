@@ -932,7 +932,8 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     road cost quality; the only window is still returned, marked. `road_quality` good / ok /
     poor / unknown + `road_note`. OSM read per ~1 km tile (`surface.hazards_for`, at most
     two reads, cached 7 days in memory). Many rural stop signs aren't in OSM: the note says
-    "no stops mapped", never "no stops". **The hazard query has not yet had a successful
+    "no stops mapped", never "no stops". Roads choose the place ON a route; between routes
+    they only break near-ties (`ROAD_TIE`), because the owner wants wind over roads. **The hazard query has not yet had a successful
     live answer** (every Overpass mirror was down on Dec 22): check it on the first good day.
   - **`duration_min`** instead of `distance`: planned at pace x hours, then up to 4 re-sized
     candidates (`_retime_candidates`) if fewer than 3 routes land within 5%; error beyond 5%
