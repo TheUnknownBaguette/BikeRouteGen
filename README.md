@@ -100,13 +100,14 @@ it like a password; change `MCP_SECRET` to revoke it.
 
 | Tool | What it does |
 |---|---|
-| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit **or** `duration_min`, **local** start time (required: the server runs in UTC), pace, ride type, optional shapes / ride area / direction / `workout` / `cafe_stop`. Returns a `plan_id` and, per route: distance, climb, time, wind summary and headwind/tailwind share, road notes, effort placements, the Intervals.icu workout text and a share link. Past ~20 s it answers `status: running`. |
+| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit **or** `duration_min`, **local** start time (required: the server runs in UTC), pace, ride type, optional shapes / ride area / direction / `workout` / `cafe_stop` / `avoid_recent`. Returns a `plan_id` and, per route: distance, climb, time, wind summary and headwind/tailwind share, road notes, effort placements, the Intervals.icu workout text and a share link. Past ~20 s it answers `status: running`. |
 | `fit_workout_to_route` | fits a `workout` to a route you already have: a Ride with GPS link, GPX/TCX text, or an earlier plan's option. Also checks it in reverse. |
-| `get_plan` | the result of a running or recent plan (kept 6 h). |
+| `get_plan` | the result of a running or recent plan (kept 7 days with storage set up, else 6 h or until a restart). |
 | `get_route_file` | GPX or TCX download link (1 h) with course points at every effort's start and end. |
 | `send_to_rwgps` | uploads the route (TCX, turn cues + effort points) and returns its Ride with GPS URL. |
 | `get_wind` | hourly wind (speed, gusts, direction) at a point or saved start — indoor or outdoor? Also warms the plan's lookups. |
 | `get_conditions` | hourly temperature, feels-like, rain, wind and gusts, sunrise/sunset, warnings; with `ride_min`, the best start times over up to 7 days. |
+| `list_past_routes` | routes this connector sent to Ride with GPS (needs the storage below); replan one with `fit_workout_to_route`. |
 | `list_saved_starts` | the club starts plus `MCP_SAVED_STARTS`. |
 
 A `workout` (`prefer`: `headwind` (default), `any`, `climb`, `flat`; `efforts: []` is an
@@ -168,6 +169,7 @@ without doing any work) so the free instance doesn't sleep.
 | `MCP_SAVED_STARTS` | (optional) | Your own starts, kept out of the public repo: `[{"name": "Home", "lat": 41.88, "lng": -87.63}]` |
 | `PUBLIC_URL` | (optional) | Base for connector links; default `https://bikeroutegen.onrender.com`. |
 | `MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`, `MCP_PLAN_WAIT_S` | (optional) | Connector host/origin allow-lists and how long `plan_route` waits (default 20 s). |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | plans, `/s/` links and map lookups that survive a deploy; past routes (optional) | A free [Upstash](https://upstash.com) Redis database: copy both from its REST API section. Without them everything still works, but is forgotten on a restart. |
 | `RATE_LIMIT_PLANS`, `SITE_ORS_PER_DAY` | (optional) | Plans per IP per 5 min (default 30); site-wide daily ORS cap (default 1800). |
 | `CLUB_CONFIG`, `CLUB_HOSTS`, `CLUB_ORS_API_KEY` | club mode | See below. |
 

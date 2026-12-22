@@ -23,6 +23,7 @@ from dateutil import parser as dateparser
 from . import engine, exposure, surface, zones, regions, learn, naming
 from . import cafes as cafes_mod
 from . import existing
+from . import recent
 from . import workout as workout_mod
 from .club import OWN_START
 from .corrections import CorrectionCache
@@ -86,7 +87,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
                 workout=None, lookup_wait_s=None, open_country=True,
-                duration_min=None, cafe_stop=None) -> PlanResult:
+                duration_min=None, cafe_stop=None, avoid_routes=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -130,6 +131,10 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     `cafe_stop` ({"after_last_effort": bool, "near_mi": number}) asks for a cafe on the
     way (`cafes.py`): routes that pass one come first, and a shown route with one just off
     the line is re-routed past it (one routing call each). `Candidate.cafe` is the stop.
+
+    `avoid_routes` (lists of (lat, lng): recent rides) prefers roads not on them
+    (`recent.py`), as a tie-break next to the wind. `Candidate.recent_frac` is the share
+    repeated.
 
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
@@ -394,6 +399,9 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                              speed_mph=speed_mph)
     if duration_min is not None:
         ranked = _rank_by_time(ranked, wind, speed_mph, duration_min)
+    ridden = recent.cells(avoid_routes) if avoid_routes else set()
+    if ridden:
+        ranked = _rank_by_recent(ranked, ridden)
     sw.lap("score")
 
     # Local-search refinement (Task 6): squeeze more score out of the top few
@@ -418,6 +426,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                                  speed_mph=speed_mph)
         if duration_min is not None:
             ranked = _rank_by_time(ranked, wind, speed_mph, duration_min)
+        if ridden:
+            ranked = _rank_by_recent(ranked, ridden)
         sw.lap("refine")
 
     closest = []
@@ -448,6 +458,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                             busy_baseline=busy_baseline, speed_mph=speed_mph)
             if duration_min is not None:
                 _rank_by_time([c], wind, speed_mph, duration_min)
+            if ridden:
+                _rank_by_recent([c], ridden)
         ranked = _ride_past_cafes(options, ranked, cafe_ask, api_key, ride_type, wind,
                                   workout, speed_mph, rescore)
         sw.lap("cafe")
@@ -516,6 +528,14 @@ def _rank_by_time(ranked, wind, speed_mph, duration_min) -> list:
         c.ride_hours = _full_ride_hours(c, wind, speed_mph)
         c.time_error = c.ride_hours * 60.0 / duration_min - 1.0
         c.total_score -= TIME_COST * max(0.0, abs(c.time_error) - TIME_TOLERANCE)
+    return sorted(ranked, key=lambda c: c.total_score, reverse=True)
+
+
+def _rank_by_recent(ranked, ridden) -> list:
+    """Set each route's share of recently ridden roads and re-rank with its small cost."""
+    for c in ranked:
+        c.recent_frac = recent.share(c.coords, ridden)
+        c.total_score -= recent.W_RECENT * c.recent_frac
     return sorted(ranked, key=lambda c: c.total_score, reverse=True)
 
 

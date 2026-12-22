@@ -45,6 +45,11 @@ def enabled() -> bool:
     return _config() is not None
 
 
+def down() -> bool:
+    """Set up, but the last try failed (wrong token, over the limit, outage)."""
+    return enabled() and time.monotonic() < _down_until
+
+
 def _send(commands: list):
     """The answers to these Redis commands, or None (off, down, or refused)."""
     global _down_until, _last_use

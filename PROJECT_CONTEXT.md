@@ -168,6 +168,8 @@ windroute/
   club.py         club mode: config, club roads grid, exits, route library
   existing.py     a route from Ride with GPS / GPX / TCX as a Candidate; reversing one
   conditions.py   temperature, rain, ice, daylight; best start times (Open-Meteo)
+  store.py        optional Upstash Redis store (survives a deploy); off without its env vars
+  recent.py       share of a route on recently sent routes (`avoid_recent`)
   cafes.py        optional cafe stop: lookup, best pass, one-call detour
   cues.py         turn-by-turn cues + TCX course file (cues + effort course points)
   render.py       map image + GPX output
@@ -919,8 +921,7 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     heading south into ~12 mph; steps 6.5+4.9+8.9+4.9+25.5+3 = 53.7 km = the route.
   - **Short links (`/s/<id>`):** `webapp.store_short_link` keeps the share fragment in a
     file for 7 days; only the connector makes them. Render's free disk is wiped on every
-    deploy, restart AND 15-minute idle spin-down, so today they (and plan ids, which are in
-    memory) last until the first of those.
+    deploy, restart AND 15-minute idle spin-down, so a copy goes to the store (below).
 - **MCP round 2** (2026-12-22, branch `feature/mcp-round-2`). Old calls keep their meaning.
   - **Labels:** steps keep the effort number, hyphenated ("SS 1" -> `SS-1`) so Intervals.icu
     can't read it as a value; course points `SS1 go` / `SS1 end`.
@@ -950,8 +951,21 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     clean-up cuts an in-and-out, which is what a cafe stop is.
   - **Overpass logs:** "OUTAGE" = no mirror answered; "BUG in the query" = HTTP 400.
     The test suite now refuses real network connections (`conftest.py`).
-  - Not built: storage that survives a deploy (item 6, owner to choose), and `avoid_recent`
-    / past routes, which need it.
+  - **Store (`windroute/store.py`):** Upstash Redis (owner's pick), REST over `requests`,
+    on only with `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`. Nothing in it raises;
+    after a failure it's left alone for 60 s and everything works as without it. JSON only,
+    never pickle. Writes happen in the background. Keys (`brg1:`): `plan:` and `link:` 7 days;
+    `svc:` / `haz:` tile blocks, `fast:` road boxes (+ `fast:index`) 14 days; `cafes:` 7 days;
+    `route:<rwgps id>` + the `routes` list (newest 200, 2 years). Upstash deletes a free
+    database after ~30 idle days, so `check_in` writes one key a day while the app runs.
+    `/s/` ids can be guessed at, so store lookups there share one site-wide rate limit.
+  - **Plan records:** a finished plan becomes plain data (`mcp_server._record`: summary +
+    per option the route, GPX, TCX, names, workout text with a link slot). get_plan,
+    get_route_file, send_to_rwgps and fit_workout_to_route all read that, whether the plan
+    is in memory or from the store. A plan still RUNNING when a deploy hits is lost.
+  - **Route memory:** only routes sent by the connector's `send_to_rwgps` (not the website's
+    button, which anyone can use). `list_past_routes`; `fit_workout_to_route(past_route=)`;
+    `plan_route(avoid_recent=N)` costs at most 0.15 of score, so wind still decides.
 
 ---
 

@@ -128,7 +128,7 @@ def test_tools_are_listed_with_schemas():
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
     assert set(tools) >= {"plan_route", "get_plan", "get_route_file", "send_to_rwgps",
                           "get_wind", "list_saved_starts", "fit_workout_to_route",
-                          "get_conditions"}
+                          "get_conditions", "list_past_routes"}
     props = tools["plan_route"]["inputSchema"]["properties"]
     assert {"start", "distance", "start_time", "pace_mph", "workout"} <= set(props)
     assert {"start", "start_time"} == set(tools["plan_route"]["inputSchema"]["required"])

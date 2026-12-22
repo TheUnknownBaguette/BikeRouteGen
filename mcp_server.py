@@ -6,7 +6,7 @@ GPX/TCX files, share-link payload). `asgi.py` mounts this at `/mcp/<MCP_SECRET>`
 (Streamable HTTP) next to the Flask site.
 
 Tools: plan_route and fit_workout_to_route (+ get_plan to poll a slow one), get_route_file, send_to_rwgps,
-get_wind, get_conditions, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
+get_wind, get_conditions, list_past_routes, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
 linked (share link, /download/ file URLs) instead.
 
 Guards: the secret URL is the auth (OAuth is the later upgrade); plan_route and
@@ -135,6 +135,7 @@ def _sweep_plans():
 
 def _run_plan(plan_id: str, inputs: dict) -> dict:
     """The background job: plan, then build files + cards like the web page."""
+    past = _past_routes(inputs["avoid_recent"]) if inputs["avoid_recent"] else []
     result = planner.plan_routes(
         location=inputs["location"], location_label=inputs["label"],
         distance=inputs["distance"], unit=inputs["unit"], start=inputs["start"],
@@ -142,7 +143,13 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
         ride_area=inputs["ride_area"], tolerance=inputs["tolerance"],
         speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
         duration_min=inputs["duration_min"], cafe_stop=inputs["cafe_stop"],
-        workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S)
+        workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S,
+        avoid_routes=[p["route"]["coords"] for p in past])
+    if inputs["avoid_recent"]:
+        n = len(past)
+        result.notes.append(
+            f"recent: preferred roads not on your last {n} sent route{'s' * (n != 1)}"
+            if n else "recent: no sent routes on file, so nothing to avoid")
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
     inputs["distance"] = round(result.distance, 1)
@@ -302,6 +309,8 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         d["est_min"] = round(c.ride_hours * 60)
         d["time_error_min"] = round(c.ride_hours * 60 - result.duration_min)
         d["time_error_pct"] = round(c.time_error * 100, 1)
+    if c.recent_frac is not None:
+        d["recent_roads_pct"] = round(c.recent_frac * 100)
     if inputs.get("cafe_stop"):
         d["cafe"] = _cafe_dict(c.cafe, result.when)
     if wk is not None and wk.efforts:
@@ -436,7 +445,8 @@ mcp = MCPServer(
         "for a start, distance (or ride time) and start time, ridden into the wind while fresh with the "
         "tailwind home. Pass a workout to place structured efforts (e.g. tempo into the "
         "headwind) on the route and get an Intervals.icu workout with distance-based steps "
-        "matched to it. If the rider already has a route, use fit_workout_to_route. Plans "
+        "matched to it. If the rider already has a route, use fit_workout_to_route; "
+        "list_past_routes has the ones sent before. Plans "
         "take 5-40 s: if a tool says status 'running', call "
         "get_plan with its plan_id. Use get_conditions for "
         "temperature, rain, ice, daylight and the best time to start; get_wind is the quick "
@@ -483,6 +493,9 @@ def plan_route(
     cafe_stop: Annotated[CafeStopIn | None, Field(description="Route past a cafe. Each "
         "option then has `cafe` (name, distance along the route, opening_hours or "
         "'unknown', arrival time), or null when none is near.")] = None,
+    avoid_recent: Annotated[int | None, Field(ge=1, le=10, description="Prefer roads not on "
+        "the last N routes sent to Ride with GPS (wind still comes first). Each option then "
+        "has recent_roads_pct.")] = None,
 ) -> dict[str, Any]:
     saved = find_start(start)
     if saved is not None:
@@ -514,6 +527,7 @@ def plan_route(
               "shapes": shapes or ["loop", "lollipop", "rectangle"],
               "ride_area": ride_area or direction or None, "tolerance": tolerance,
               "pace": pace, "workout": wk, "rwgps": {},
+              "avoid_recent": avoid_recent,
               "cafe_stop": cafe_stop.model_dump() if cafe_stop is not None else None}
     return _submit(_run_plan, inputs)
 
@@ -545,7 +559,7 @@ def _submit(run, inputs: dict) -> dict:
     "of plan_route when they name a route. Returns the same fields as plan_route: option 0 "
     "is the route as given, option 1 the same route in reverse, and `reverse` says whether "
     "reversing suits the workout or wind better. Null means not known for this route. Give "
-    "exactly one of rwgps_url, gpx_text, tcx_text, or plan_id (+ option). A route that came "
+    "exactly one of rwgps_url, gpx_text, tcx_text, past_route, or plan_id (+ option). A route that came "
     "from Ride with GPS keeps its own link; it is never uploaded again. If status is "
     "'running', call get_plan(plan_id)."))
 def fit_workout_to_route(
@@ -557,16 +571,19 @@ def fit_workout_to_route(
                                           "can carry road names).")] = None,
     plan_id: Annotated[str | None, Field(description="Or a plan_id from an earlier plan ...")] = None,
     option: Annotated[int, Field(ge=0, description="... and which option of it.")] = 0,
+    past_route: Annotated[int | None, Field(gt=0, description="Or the id of a route from "
+                                            "list_past_routes.")] = None,
     pace_mph: Annotated[float, Field(ge=5, le=30, description="Still-air average speed "
                                      "in mph.")] = 17.0,
     workout: Annotated[WorkoutIn | None, Field(description="Structured efforts, as in "
                                                "plan_route.")] = None,
 ) -> dict[str, Any]:
     given = [k for k, v in (("rwgps_url", rwgps_url), ("gpx_text", gpx_text),
-                            ("tcx_text", tcx_text), ("plan_id", plan_id)) if v]
+                            ("tcx_text", tcx_text), ("plan_id", plan_id),
+                            ("past_route", past_route)) if v]
     if len(given) != 1:
         return {"status": "error", "error": "Give exactly one of rwgps_url, gpx_text, "
-                                            "tcx_text or plan_id."}
+                                            "tcx_text, plan_id or past_route."}
     wk = workout.model_dump() if workout is not None else None
     links, label, ride_type = {}, None, "road"
     try:
@@ -576,6 +593,14 @@ def fit_workout_to_route(
             rid = existing.route_id(rwgps_url)
             source = {"kind": "rwgps", "id": rid}
             links = {0: f"https://ridewithgps.com/routes/{rid}"}
+        elif past_route:
+            past = store.get(f"route:{past_route}")
+            if not past:
+                return {"status": "error", "error": "No such past route; see "
+                                                    "list_past_routes."}
+            source = {"kind": "plan", "route": existing.from_dict(past["route"]),
+                      "surface_known": past["surface_known"]}
+            label, ride_type, links = past["start"], past["ride_type"], {0: past["url"]}
         elif plan_id:
             got = _option(plan_id, option)
             if isinstance(got, dict):
@@ -699,11 +724,61 @@ def send_to_rwgps(
         rec["summary"]["options"][option]["intervals_workout"] = (
             opt["linked_workout"].replace(LINK_SLOT, url))
         store.put_later({f"plan:{plan_id}": rec}, STORED_TTL_S)
+        _remember_sent(rec, opt, url)
     out = {"url": url, "intervals_workout": opt["linked_workout"].replace(
         LINK_SLOT, url.replace("https://", ""))}
     if note:
         out["note"] = note
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Past routes: what this connector sent to Ride with GPS (needs the store)
+# --------------------------------------------------------------------------- #
+PAST_KEEP = 200
+PAST_TTL_S = 2 * 365 * 24 * 3600
+
+
+def _remember_sent(rec, opt, url):
+    try:
+        rid = existing.route_id(url)
+    except ValueError:
+        return
+    store.put_later({f"route:{rid}": {
+        "id": rid, "url": url, "name": opt["rw_name"], "start": rec["label"],
+        "ride_start": rec["start"], "ride_type": rec["ride_type"],
+        "sent": f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}",
+        "surface_known": opt["surface_known"], "route": opt["route"]}}, PAST_TTL_S)
+    store.later(lambda: store.push("routes", str(rid), PAST_KEEP))
+
+
+def _past_routes(n: int) -> list:
+    """The last n sent routes, newest first ([] without a store)."""
+    keys = [f"route:{r}" for r in store.newest("routes", n)]
+    found = store.get_many(keys)
+    return [found[k] for k in keys if k in found]
+
+
+@mcp.tool(description="Routes this connector sent to Ride with GPS, newest first, to answer "
+                      "'what have I ridden lately' or reuse one. To replan one for a new day "
+                      "or workout, pass its id as fit_workout_to_route's past_route.")
+def list_past_routes(
+    limit: Annotated[int, Field(ge=1, le=30, description="How many.")] = 10,
+) -> dict[str, Any]:
+    if not store.enabled():
+        return {"status": "error", "error": "Past routes aren't kept: this site has no "
+                                            "storage set up."}
+    if webapp._rate_limited("mcp-past"):
+        return {"status": "error", "error": "Too many requests; wait a few minutes."}
+    past = _past_routes(limit)
+    if store.down():
+        return {"status": "error", "error": "Couldn't reach the storage; try again in a "
+                                            "minute (the server's log says why)."}
+    return {"routes": [{
+        "id": p["id"], "name": p["name"], "url": p["url"], "start": p["start"],
+        "planned_for": p["ride_start"], "sent": p["sent"], "shape": p["route"]["shape"],
+        "distance_mi": round(p["route"]["distance_km"] / 1.609344, 1)}
+        for p in past]}
 
 
 @mcp.tool(description="Hourly wind forecast at a point (speed, gusts, direction it blows "
