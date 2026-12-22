@@ -334,13 +334,16 @@ W_BIKELANE = 0.3            # per share of the ride on a busy road with a painte
 W_SHARROW = 0.3             # per share of the ride on sharrows
 
 # Open-country bonus (owner: "will ride a crosswind to reach quiet farm roads"), per
-# share of the ride in open country (exposure.ExposureMap.country_share). Reaching 40%
-# more country is worth 0.16, about the wind gap between a crosswind loop and one aimed
-# into the wind. Where every route is alike (deep in a city, or already out in the
+# share of the ride in open country (exposure.ExposureMap.country_share). Only a tie-breaker:
+# 40% more country is worth 0.04, the same as 0.16 of wind score. (Owner, 2026-12-22:
+# "I'd rather have better wind than better roads". At 0.4 it made a wind +0.15 route the
+# pick over a +0.86 one from Joliet.) Where every route is alike (deep in a city, or already out in the
 # farmland) it adds the same to all of them and changes nothing.
-W_COUNTRY = 0.4
+W_COUNTRY = 0.1
 COUNTRY_SHOW_FRAC = 0.3     # mention it on a route from this share up
 COUNTRY_PICK_TRAFFIC = 0.15 # a "More open country" pick may have this much busy road
+ROADS_MAX_WIND_LOSS = 0.5   # an option offered for its roads (country, quieter, bike lane)
+                            # may score this much less on wind than the pick
 
 # Turn penalty (owner, 2026-10-12): ORS charges nothing for a turn on a bike, so two
 # routes it rates the same go whichever way is a hair shorter - often a 15-turn maze
@@ -807,12 +810,15 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
 # real). Ordered from the findings: wind premise first, then quiet roads, then
 # bike lanes, with distance as a practical fallback. `lanes` is added only when
 # OSM lane data was actually consulted (else bikelane_frac is uniformly 0).
+ROAD_AXES = ("country", "quiet", "lanes")
+
+
 def _option_axes(have_lane: bool, target_km: float):
-    # country first: where the pick stays in town, a way out of it is the choice a
-    # suburban rider most wants to see. Rarely 20 points apart anywhere else.
+    # wind first (it matters more than the roads), then a way out of town where the pick
+    # stays in it; rarely 20 points apart anywhere else.
     axes = [
-        ("country", "More open country", lambda c: c.country_frac, 0.20),
         ("wind", "Stronger wind line", lambda c: c.wind_score, 0.15),
+        ("country", "More open country", lambda c: c.country_frac, 0.20),
         ("quiet", "Quieter roads",
          lambda c: -(c.traffic_frac
                      + 0.5 * max(0.0, c.path_run_frac - PATH_RUN_FREE_FRAC)),
@@ -873,6 +879,8 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
                 continue                        # not a real win on this axis
             if key == "country" and c.traffic_frac > COUNTRY_PICK_TRAFFIC:
                 continue                        # out of town on a highway
+            if key in ROAD_AXES and primary.wind_score - c.wind_score > ROADS_MAX_WIND_LOSS:
+                continue                        # nicer roads don't make up for bad wind
             if key == "distance" and primary.total_score - c.total_score > DISTANCE_MAX_GAP:
                 continue                        # a mile closer, but a much worse ride
             if not _options_distinct(primary, c, max_overlap, min_dist_km):
