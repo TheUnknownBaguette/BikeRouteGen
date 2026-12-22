@@ -159,5 +159,5 @@ class RouteOption:
     candidate: Candidate
     role: str = "alternative"   # "recommended" | "alternative"
     headline: str = ""          # short label, e.g. "Quieter roads" (shown as a tag)
-    name: str = ""              # the route's name, e.g. "Philo–Tolono Loop" (naming.py)
     reasons: list = field(default_factory=list)  # human-readable bullet points
+    name: str = ""              # the route's name, e.g. "Philo–Tolono Loop" (naming.py)

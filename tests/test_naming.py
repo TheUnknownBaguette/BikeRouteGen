@@ -180,3 +180,9 @@ def test_an_out_and_back_is_never_called_a_loop():
                         lindex)
     for n in names:
         assert not any(w in n.split() for w in naming.LOOP_WORDS), n
+
+
+def test_a_name_does_not_swallow_the_reasons():
+    from windroute.models import RouteOption
+    o = RouteOption(None, "recommended", "Top pick", ["good wind line"])
+    assert o.reasons == ["good wind line"] and o.name == ""
