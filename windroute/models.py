@@ -145,6 +145,7 @@ class Candidate:
     workout_fit: object = None  # workout.WorkoutFit when planned with a workout
     recent_frac: float | None = None  # share on roads of recent rides (`avoid_routes`)
     cafe: object = None         # cafes.Stop when the plan asked for a cafe stop
+    cafe_why: str = ""          # ... and why there is none
 
     @property
     def traffic_frac(self) -> float:
@@ -169,3 +170,4 @@ class RouteOption:
     headline: str = ""          # short label, e.g. "Quieter roads" (shown as a tag)
     reasons: list = field(default_factory=list)  # human-readable bullet points
     name: str = ""              # the route's name, e.g. "Philo–Tolono Loop" (naming.py)
+    lead: str = ""              # the benefit it leads on ("wind", "country", ...)

@@ -38,7 +38,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 import webapp
 from windroute import conditions as cond
-from windroute import cues, engine, existing, planner, render, rwgps, store
+from windroute import cues, engine, existing, hours, planner, render, rwgps, store
 from windroute import wind as windmod
 from windroute import workout as workoutmod
 
@@ -276,12 +276,31 @@ def _stored(plan_id: str) -> dict | None:
 def _cafe_dict(stop, when) -> dict | None:
     if stop is None:
         return None
-    return {"name": stop.cafe.name, "distance_mi": round(stop.km / 1.609344, 1),
-            "distance_km": round(stop.km, 1), "on_route": stop.on_route,
+    out = {"name": stop.cafe.name, "distance_mi": round(stop.km / 1.609344, 1),
+            "distance_km": round(stop.km, 1), "included_in_route": stop.included,
+            "on_route": stop.on_route,
             "off_route_m": 0 if stop.on_route else round(stop.off_km * 1000),
             "detour_added_mi": round(stop.detour_km / 1.609344, 1),
             "arrive_about": f"{when + dt.timedelta(hours=stop.hours_in):%H:%M}",
             "opening_hours": stop.cafe.hours or "unknown"}
+    said = []
+    if stop.included:
+        if stop.rerouted:
+            said.append("the route was changed to go there; its distance, time and workout "
+                        "steps include it")
+    else:
+        out["detour_if_visited_mi"] = round(stop.visit_km / 1.609344, 1)
+        said.append("the route does NOT go there: detour_if_visited_mi is the extra "
+                    "distance there and back" + ("" if stop.visit_measured
+                                                 else " (estimated)"))
+    end = hours.closes(stop.cafe.hours, when + dt.timedelta(hours=stop.hours_in))
+    if end is None:
+        said.append("opening hours aren't known: check before you go")
+    else:
+        out["closes_at"] = f"{end:%H:%M}" if end else None
+    if said:
+        out["note"] = "; ".join(said)
+    return out
 
 
 def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> dict:
@@ -313,6 +332,8 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         d["recent_roads_pct"] = round(c.recent_frac * 100)
     if inputs.get("cafe_stop"):
         d["cafe"] = _cafe_dict(c.cafe, result.when)
+        if c.cafe is None:
+            d["cafe_note"] = c.cafe_why or "none is mapped on or near this route"
     if wk is not None and wk.efforts:
         d["workout_fits"] = bool(fit and fit.fits)
         d["workout_fit"] = fit.strength if fit else "none"    # strong | weak | none
@@ -432,7 +453,7 @@ class WorkoutIn(BaseModel):
 class CafeStopIn(BaseModel):
     after_last_effort: bool = Field(True, description="Only stop once the workout is done.")
     near_mi: float | None = Field(None, gt=0, le=155, description="Roughly how far into the "
-                                  "ride, miles (default: a bit past half way).")
+                                  "ride, miles (default: 45-75% of the way round).")
 
 
 # --------------------------------------------------------------------------- #
@@ -492,7 +513,8 @@ def plan_route(
                                                "onto the route.")] = None,
     cafe_stop: Annotated[CafeStopIn | None, Field(description="Route past a cafe. Each "
         "option then has `cafe` (name, distance along the route, opening_hours or "
-        "'unknown', arrival time), or null when none is near.")] = None,
+        "'unknown', arrival time; included_in_route false = the route doesn't go there and "
+        "detour_if_visited_mi is the extra distance), or null with a cafe_note saying why.")] = None,
     avoid_recent: Annotated[int | None, Field(ge=1, le=10, description="Prefer roads not on "
         "the last N routes sent to Ride with GPS (wind still comes first). Each option then "
         "has recent_roads_pct.")] = None,

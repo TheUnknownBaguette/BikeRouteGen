@@ -737,7 +737,40 @@ def _route_difference(a: Candidate, b: Candidate) -> float:
     return diff
 
 
-def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
+def relabel_options(options, wind: Wind, ride_type: str, target_km: float,
+                    duration_min: float | None = None):
+    """Write the options' tags and bullets again after a route changed or the pick did, so
+    none claims a benefit it no longer has over the top pick."""
+    top = options[0].candidate
+    axes = {a[0]: a for a in _option_axes(True, target_km, duration_min)}
+    for k, o in enumerate(options):
+        if k == 0:
+            o.role, o.headline, o.lead = "recommended", "Top pick", ""
+        else:
+            o.role = "alternative"
+            axis = axes.get(o.lead)
+            if axis and axis[2](o.candidate) - axis[2](top) < axis[3]:
+                o.lead = "variety"
+            if o.lead == "variety":
+                o.headline = _variety_headline(o.candidate, top)
+        first = [r for r in o.reasons if r.startswith("workout:")]
+        o.reasons = first + _option_reasons(o.candidate, wind, ride_type,
+                                            lead=o.lead or None, timed=bool(duration_min))
+
+
+def _variety_headline(c: Candidate, top: Candidate, min_dist_km: float = 3.0) -> str:
+    """What sets a route apart from the pick when it doesn't win on any benefit."""
+    if c.shape != top.shape:
+        return f"Different shape ({c.shape})"
+    if c.distance_km - top.distance_km >= min_dist_km:
+        return "A bit longer"
+    if top.distance_km - c.distance_km >= min_dist_km:
+        return "A bit shorter"
+    return "Different roads"
+
+
+def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None,
+                    timed: bool = False):
     """Human bullet points for an option: the axis it leads on first, then a few
     short supporting facts (skipping whichever axis we just led with). Pure text."""
     reasons = []
@@ -757,7 +790,8 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
     elif lead == "lanes":
         reasons.append(f"most on-road bike lane ({c.bikelane_frac * 100:.0f}%)")
     elif lead == "distance":
-        reasons.append(f"closest to the distance you asked for ({c.distance_km:.1f} km)")
+        reasons.append(f"closest to the time you asked for ({_hhmm(c.ride_hours)})" if timed
+                       else f"closest to the distance you asked for ({c.distance_km:.1f} km)")
     elif lead == "variety":
         reasons.append(f"a different option - a {c.shape}, {c.distance_km:.1f} km")
     else:                                       # the recommendation: lead with the wind verdict
@@ -771,7 +805,7 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
         else:
             reasons.append(f"balanced pick; wind is roughly neutral ({wind_summary(c)})")
 
-    if lead != "distance":
+    if lead != "distance" or timed:
         reasons.append(f"{c.distance_km:.1f} km, +{c.ascent_m:.0f} m"
                        + (f", ~{_hhmm(c.ride_hours)} at your pace" if c.ride_hours else ""))
     if ride_type == "gravel":
@@ -813,7 +847,7 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
 ROAD_AXES = ("country", "quiet", "lanes")
 
 
-def _option_axes(have_lane: bool, target_km: float):
+def _option_axes(have_lane: bool, target_km: float, duration_min: float | None = None):
     # wind first (it matters more than the roads), then a way out of town where the pick
     # stays in it; rarely 20 points apart anywhere else.
     axes = [
@@ -826,8 +860,12 @@ def _option_axes(have_lane: bool, target_km: float):
     ]
     if have_lane:
         axes.append(("lanes", "More bike lanes", lambda c: c.bikelane_frac, 0.10))
-    axes.append(("distance", "Closer to your distance",
-                 lambda c: -abs(c.distance_km - target_km), 0.8))
+    if duration_min:                          # a plan by time: ~2 minutes closer
+        axes.append(("distance", "Closer to your time",
+                     lambda c: -abs(c.time_error or 0.0) * duration_min, 2.0))
+    else:
+        axes.append(("distance", "Closer to your distance",
+                     lambda c: -abs(c.distance_km - target_km), 0.8))
     return axes
 
 
@@ -842,7 +880,8 @@ DISTANCE_MAX_GAP = 0.2
 
 def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
                          n_alternatives: int = 2,
-                         max_overlap: float = 0.6, min_dist_km: float = 3.0):
+                         max_overlap: float = 0.6, min_dist_km: float = 3.0,
+                         duration_min: float | None = None):
     """From scored candidates (best-first, as `evaluate` returns) pick the top
     recommendation plus up to `n_alternatives` GENUINELY DIFFERENT routes, each
     leading on a distinct benefit the rider cares about.
@@ -859,6 +898,7 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
     if not ranked:
         return []
     primary = ranked[0]
+    timed = bool(duration_min)
     options = [RouteOption(primary, "recommended", "Top pick",
                            _option_reasons(primary, wind, ride_type))]
     # Hold tangled routes in reserve so they never get surfaced as an alternative
@@ -869,7 +909,7 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
     chosen: list = []
 
     have_lane = any(c.bikelane_frac > 0 for c in ranked)
-    for key, headline, val, margin in _option_axes(have_lane, target_km):
+    for key, headline, val, margin in _option_axes(have_lane, target_km, duration_min):
         if len(chosen) >= n_alternatives:
             break
         base = val(primary)
@@ -893,7 +933,8 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
             pool.remove(best)
             chosen.append(best)
             options.append(RouteOption(best, "alternative", headline,
-                                       _option_reasons(best, wind, ride_type, lead=key)))
+                                       _option_reasons(best, wind, ride_type, lead=key,
+                                                       timed=timed), lead=key))
 
     # Fill any remaining slots with good leftover routes that ride differently, so the
     # rider still gets choices when nothing clearly beats the pick on a benefit axis.
@@ -908,15 +949,8 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
             _route_difference(c, r) for r in ref))
         src.remove(cand)
         chosen.append(cand)
-        # Name the headline after what actually sets it apart from the pick.
-        if cand.shape != primary.shape:
-            headline = f"Different shape ({cand.shape})"
-        elif cand.distance_km - primary.distance_km >= min_dist_km:
-            headline = "A bit longer"
-        elif primary.distance_km - cand.distance_km >= min_dist_km:
-            headline = "A bit shorter"
-        else:
-            headline = "Different roads"
-        options.append(RouteOption(cand, "alternative", headline,
-                                   _option_reasons(cand, wind, ride_type, lead="variety")))
+        options.append(RouteOption(cand, "alternative",
+                                   _variety_headline(cand, primary, min_dist_km),
+                                   _option_reasons(cand, wind, ride_type, lead="variety"),
+                                   lead="variety"))
     return options

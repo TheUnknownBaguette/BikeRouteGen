@@ -1,11 +1,15 @@
 """Offline tests for the optional cafe stop (cafes.py, `cafe_stop`)."""
+import datetime as dt
+
 import pytest
 
 from tests.test_mcp import INIT, _call, _no_prefetch, _result, _run  # noqa: F401
 from tests.test_workout import NORTH_WIND, START, TEMPO_2X12, _out_back, _plan, _stub_planner
 import webapp
 from windroute import cafes, planner, routing
+from windroute import hours as opening
 from windroute.geometry import _destination
+from windroute.models import Wind
 
 TOWN = _destination(*START, 0.0, 14.0)          # 14 km up the out-and-back road
 
@@ -86,7 +90,9 @@ def test_a_long_detour_is_refused(monkeypatch):
     monkeypatch.setattr(routing, "_ors_directions", far)
     c = _out_back(20.0)
     stop = cafes.best_stop(c, [_cafe(east_m=600)], _ask(near_mi=16))
-    assert cafes.detour(c, stop, _ask(), "k", "road") is None
+    new, left = cafes.detour(c, stop, _ask(), "k", "road")
+    assert new is None and not left.included and left.visit_measured
+    assert left.visit_km == pytest.approx(28.5, abs=.1)         # what going would cost
 
 
 def _planned(monkeypatch, found, **kw):
@@ -103,7 +109,7 @@ def _planned(monkeypatch, found, **kw):
 def test_plan_routes_past_the_cafe_after_the_workout(monkeypatch):
     calls = []
     monkeypatch.setattr(routing, "_ors_directions", _leg_through(calls))
-    res = _planned(monkeypatch, [_cafe(east_m=500, hours="Mo-Fr 07:00-15:00")],
+    res = _planned(monkeypatch, [_cafe(east_m=500, hours="Mo-Sa 07:00-15:00")],
                    workout=TEMPO_2X12, cafe_stop={"near_mi": 16})
     top = res.options[0].candidate
     assert top.cafe.on_route and top.cafe.cafe.hours and top.cafe.hours_in > 0.5
@@ -126,7 +132,8 @@ def test_a_refused_detour_keeps_the_route_and_says_how_far_off(monkeypatch):
         raise RuntimeError("rate limit")
     monkeypatch.setattr(routing, "_ors_directions", limited)
     res = _planned(monkeypatch, [_cafe(east_m=500)], cafe_stop={"near_mi": 16})
-    assert not res.options[0].candidate.cafe.on_route
+    stop = res.options[0].candidate.cafe
+    assert not stop.included and stop.visit_km > 1.0 and stop.detour_km == 0
 
 
 def test_plans_without_a_stop_never_look(monkeypatch):
@@ -169,7 +176,8 @@ def test_a_detour_that_gets_no_nearer_is_refused(monkeypatch):
     monkeypatch.setattr(routing, "_ors_directions", nowhere)
     c = _out_back(20.0)
     stop = cafes.best_stop(c, [_cafe(east_m=900)], _ask(near_mi=16))
-    assert cafes.detour(c, stop, _ask(near_mi=16), "k", "road") is None
+    new, left = cafes.detour(c, stop, _ask(near_mi=16), "k", "road")
+    assert new is None and left.visit_km > 1.8                  # there and back at least
 
 
 def test_only_the_cafe_leg_keeps_an_in_and_out(monkeypatch):
@@ -191,3 +199,169 @@ def test_only_the_cafe_leg_keeps_an_in_and_out(monkeypatch):
     assert side not in routing._ors_directions("k", "p", pts, 5).coords
     kept = routing._ors_directions("k", "p", pts, 5, keep_spurs=True)
     assert side in kept.coords and kept.dist_km == 16.0
+
+
+# --------------------------------------------------------------------------- #
+# Dec 22 live test: timing, honest detours, time targets
+# --------------------------------------------------------------------------- #
+def _at_km(km, name, hours="", east_m=0):
+    return _cafe(east_m, _destination(*START, 0.0, km), name, hours)
+
+
+def _arrive(start, mph=17.0):
+    return lambda km: start + dt.timedelta(hours=km / (mph * 1.609344))
+
+
+SUNDAY_1PM = dt.datetime(2026, 12, 27, 13, 0)
+
+
+def _one_way(km=50.0):
+    """A straight 50 km line, so each cafe is passed once."""
+    from windroute.models import Candidate
+    pts = [_destination(*START, 0.0, 0.5 * i) for i in range(int(km * 2) + 1)]
+    return Candidate(coords=pts, distance_km=km, ascent_m=0, paved_frac=1, unpaved_frac=0,
+                     road_names=["Race St"] * len(pts))
+
+
+def test_with_no_mile_asked_for_a_late_cafe_loses_to_one_past_half_way():
+    c = _one_way()
+    late, mid = _at_km(46, "Late"), _at_km(30, "Middle")        # 92% and 60% round
+    s = cafes.best_stop(c, [late, mid], _ask(), _arrive(SUNDAY_1PM))
+    assert s.cafe.name == "Middle"
+    found, why = cafes.stops(c, [late], _ask(), _arrive(SUNDAY_1PM))
+    assert found == [] and "Late" in why and "not a stop on the way" in why
+    assert cafes.best_stop(c, [late, mid], _ask(near_mi=29)).cafe.name == "Late"
+
+
+def test_a_cafe_closed_or_about_to_close_is_never_picked():
+    c = _one_way()                                              # km 30 at 14:06, a Sunday
+    go = _arrive(SUNDAY_1PM)
+    for hours, reason in (("Mo-Su 07:00-14:30", "closes at 14:30"),
+                          ("Mo-Sa 07:00-18:00", "is closed when")):
+        found, why = cafes.stops(c, [_at_km(30, "Shut", hours)], _ask(), go)
+        assert found == [] and reason in why
+    ok = _at_km(30, "Open", "Mo-Su 07:00-14:40")
+    assert cafes.best_stop(c, [ok], _ask(), go).cafe.name == "Open"
+
+
+def test_known_open_beats_unknown_hours_but_unknown_is_kept():
+    c = _one_way()
+    known, unknown = _at_km(26, "Known", "24/7"), _at_km(30, "Unknown", "sunrise-sunset")
+    go = _arrive(SUNDAY_1PM)
+    assert cafes.best_stop(c, [unknown, known], _ask(), go).cafe.name == "Known"
+    assert cafes.best_stop(c, [unknown], _ask(), go).cafe.name == "Unknown"
+
+
+def test_a_cafe_on_the_line_beats_one_over_300_m_off():
+    c = _one_way()
+    s = cafes.best_stop(c, [_at_km(30, "Off", east_m=1400), _at_km(21, "On")], _ask())
+    assert s.cafe.name == "On"
+
+
+def _timed(monkeypatch, found, router, minutes=120, length=54.1, **kw):
+    _stub_planner(monkeypatch)
+    sizes = []
+
+    def gen(lat=None, lng=None, target_km=None, ride_type=None, api_key=None, n=8, **k):
+        sizes.append(target_km)
+        return [_out_back(length / 2 * target_km / 54.72)]      # 54.72 km = 2 h at 17 mph
+    monkeypatch.setattr(planner.engine, "generate_candidates", gen)
+    monkeypatch.setattr(planner.engine, "get_wind", lambda *a, **k: CALM)
+    monkeypatch.setattr(cafes, "cafes_near", lambda *a, **k: found)
+    monkeypatch.setattr(routing, "_ors_directions", router)
+    return sizes, planner.plan_routes(
+        "40.104,-88.2402", start="2026-12-27 13:00", fast_roads=False, service_roads=False,
+        wind_exposure=False, corrections=False, duration_min=minutes, cafe_stop={}, **kw)
+
+
+CALM = Wind(direction_from_deg=0.0, speed_mph=1.0, gust_mph=2.0,
+            valid_time="2026-12-27T13:00")
+
+
+def _winding_leg(extra_km):
+    def go(key, profile, pts, timeout, keep_spurs=False):
+        leg = _leg_through([])(key, profile, pts, timeout, keep_spurs)
+        a, door, b = leg.coords
+        side = _destination(*door, 90, extra_km / 2)            # ride the extra, really
+        return leg._replace(dist_km=leg.dist_km + extra_km, eles=[],
+                            coords=[a, door, side, door, b],
+                            names=["Main St"] * 4 + ["end"])
+    return go
+
+
+def test_a_detour_that_makes_the_ride_long_shrinks_the_route(monkeypatch):
+    sizes, res = _timed(monkeypatch, [_at_km(20, "Miele", "24/7", east_m=1200)],
+                        _winding_leg(2.5))
+    top = res.options[0].candidate
+    assert len(sizes) > 1 and min(sizes) < sizes[0]             # a smaller route was made
+    assert abs(top.time_error) <= planner.TIME_TOLERANCE
+    assert top.cafe.included and top.cafe.rerouted and top.cafe.detour_km > 2
+    assert not any(n.startswith("time:") for n in res.notes)
+
+
+def test_when_no_size_works_the_route_is_left_alone_with_the_real_detour(monkeypatch):
+    monkeypatch.setattr(planner, "CAFE_RESIZES", 0)
+    _, res = _timed(monkeypatch, [_at_km(20, "Miele", "24/7", east_m=1200)],
+                    _winding_leg(2.5))
+    top = res.options[0].candidate
+    assert abs(top.time_error) <= planner.TIME_TOLERANCE        # the ride asked for
+    assert not top.cafe.included and top.cafe.visit_km > 2 and top.cafe.visit_measured
+    assert top.distance_km == pytest.approx(54, abs=.5)
+
+
+def test_the_time_note_is_about_the_routes_shown():
+    def opt(err, cafe=None):
+        c = _out_back(20.0)
+        c.time_error, c.cafe, c.ride_hours = err, cafe, 2 * (1 + err)
+        return planner.engine.RouteOption(c, reasons=["x"])
+    long, good = opt(.102), opt(-.01)
+    options = [long, good, opt(.001)]
+    assert planner._on_time_first(options, [], CALM, 17.0)
+    assert options[0] is good and long in options
+    planner.engine.scoring.relabel_options(options, CALM, "road", 54.7, 120)
+    assert (options[0].role, options[0].headline) == ("recommended", "Top pick")
+    assert [o.role for o in options[1:]] == ["alternative"] * 2
+    # one that wasn't shown takes the last slot
+    options, spare = [opt(.1), opt(.2)], opt(.02).candidate
+    assert planner._on_time_first(options, [spare], CALM, 17.0)
+    assert options[0].candidate is spare and len(options) == 2
+
+
+def test_the_tool_says_whether_the_route_goes_there():
+    import mcp_server
+    when = SUNDAY_1PM
+    cafe = _at_km(30, "Miele")
+    left = mcp_server._cafe_dict(cafes.Stop(cafe, 30, 1.407, hours_in=1, visit_km=4.0), when)
+    assert not left["included_in_route"] and left["detour_if_visited_mi"] == 2.5
+    assert "does NOT go there" in left["note"] and "hours aren't known" in left["note"]
+    went = mcp_server._cafe_dict(cafes.Stop(
+        _at_km(30, "Miele", "Mo-Su 07:00-15:00"), 30, .02, 1.6, 1, rerouted=True), when)
+    assert went["included_in_route"] and went["closes_at"] == "15:00"
+    assert went["detour_added_mi"] == 1.0 and "detour_if_visited_mi" not in went
+
+
+def test_no_suitable_cafe_is_null_with_the_reason(monkeypatch, tmp_path):
+    _stub_planner(monkeypatch)
+    monkeypatch.setattr(cafes, "cafes_near", lambda *a, **k: [_cafe(hours="Mo-Fr 07:00-15:00")])
+    monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
+    _, a = _run([INIT, _call("plan_route", {"start": "CBC", "start_time": "2026-12-19T09:00",
+                                            "distance": 24, "cafe_stop": {}})])   # a Saturday
+    out = _result(a)
+    assert all(o["cafe"] is None and o["cafe_note"] for o in out["options"])
+    assert any("closed when" in o["cafe_note"] for o in out["options"])
+
+
+@pytest.mark.parametrize("text, when, closes", [
+    ("Mo-Fr 07:00-16:30; Sa 07:00-17:00; Su 07:00-15:00", "2026-12-27T14:51", "15:00"),
+    ("Mo-Fr 07:00-16:30, Sa 08:00-14:00", "2026-12-26T09:00", "14:00"),
+    ("Mo-Su 07:00-15:00; Su off", "2026-12-27T10:00", False),
+    ("Fr,Sa 18:00-01:00", "2026-12-27T00:30", "01:00"),
+    ("07:00-11:00,13:00-17:00", "2026-12-27T12:00", False),
+    ("Mo-Sa 06:00-20:00; PH off", "2026-12-26T09:00", "20:00"),
+    ("24/7", "2026-12-27T03:00", "00:00"),
+    ("sunrise-sunset", "2026-12-27T12:00", None), ("", "2026-12-27T12:00", None),
+    ("Apr-Oct: 07:00-15:00", "2026-12-27T12:00", None),
+    ('07:00-15:00 "ring first"', "2026-12-27T12:00", None)])
+def test_opening_hours(text, when, closes):
+    got = opening.closes(text, dt.datetime.fromisoformat(when))
+    assert (f"{got:%H:%M}" if got else got) == closes
