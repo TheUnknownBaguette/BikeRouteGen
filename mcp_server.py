@@ -787,7 +787,7 @@ def _course_text(result, c, card, fmt: str, inputs) -> str:
                                webapp.workout_waypoints(fit, result.workout))
     pace = inputs["pace"]
     return cues.tcx_bytes(c.coords, c.eles, workoutmod.merged_cues(c, fit, result.workout),
-                          name=title, start=result.when,
+                          name=title,
                           speed_kmh=pace if inputs["unit"] == "km" else pace * 1.609344
                           ).decode("utf-8")
 

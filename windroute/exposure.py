@@ -151,7 +151,7 @@ def _fetch(south, west, north, east, side_km) -> ExposureMap | None:
     resp.raise_for_status()
     if not resp.headers.get("content-type", "").startswith("image/"):
         raise ValueError(f"land cover: not an image ({resp.text[:120]!r})")
-    img = Image.open(io.BytesIO(resp.content))
+    img = Image.open(io.BytesIO(resp.content), formats=["PNG"])
     if img.mode != "L":
         img = img.convert("L")
     lut = [SHELTER_BY_CLASS.get(v, 0) for v in range(256)]

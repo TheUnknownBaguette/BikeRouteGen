@@ -36,14 +36,22 @@
     <h2>Privacy</h2>
     <p>This site is deliberately minimal about data:</p>
     <ul>
-      <li><strong>No accounts, no passwords, no cookies, no analytics or trackers,
-        and no database.</strong> Nothing you enter is sold or shared for advertising.</li>
+      <li><strong>No accounts, no passwords, no cookies, no analytics or
+        trackers.</strong> Nothing you enter is sold or shared for advertising.</li>
       <li><strong>What you enter</strong> (start location, distance, time, ride type,
-        and options) is used only to build your routes for that one request.</li>
+        and options) is used to build your routes. This site doesn&rsquo;t keep it afterwards,
+        apart from the temporary files below. Road data it looks up is kept by map area,
+        with no record of who asked.</li>
       <li><strong>Short map links</strong> (<code>/s/&hellip;</code>, made by the site
-        owner&rsquo;s Claude connector) keep that plan&rsquo;s routes on this server for up
-        to 7 days so the link can open them. Links made with the Share button keep the
-        routes in the link itself and store nothing.</li>
+        owner&rsquo;s Claude connector) keep that plan&rsquo;s routes on this server and in
+        its hosted storage for up to 7 days so the link can open them. Links made with the
+        Share button keep the routes in the link itself and store nothing.</li>
+      <li><strong>A shared link shows your start.</strong> Anyone who has it can see where
+        the ride starts, the address or place you typed, and the date and time you planned.
+        If you start at home, plan from a nearby corner before you share.</li>
+      <li><strong>&ldquo;Edit plan&rdquo;</strong> puts what you entered, including your
+        start, in the page address, so it stays in this browser&rsquo;s history. Clear it
+        if you share the computer.</li>
       <li><strong>Third-party lookups.</strong> To plan a route, your start location
         and the coordinates derived from it are sent to the external services that do
         the actual geocoding, weather, routing, and map-data work:
@@ -69,7 +77,8 @@
         <a href="https://operations.osmfoundation.org/policies/tiles/">OpenStreetMap</a>,
         <a href="https://www.cyclosm.org/">CyclOSM</a> (OpenStreetMap France) or
         <a href="https://opentopomap.org/">OpenTopoMap</a>, depending on the map style,
-        so those servers see your IP address and the map area you view.</li>
+        so those servers see your IP address and the map area you view. The Street
+        View and OpenStreetMap links on the map send that point only if you click them.</li>
       <li><strong>Stored in your browser only.</strong> Your recent start points, your
         last map position, your map style and (only if the site asks for one) the Ride
         with GPS passphrase are saved in this browser
@@ -78,7 +87,8 @@
         data to remove them.</li>
       <li><strong>&ldquo;Send to Ride with GPS&rdquo;</strong> (when shown) uploads that
         route to the site owner&rsquo;s Ride with GPS account and makes it
-        <strong>public</strong> there, including where it starts. Only use it on routes
+        <strong>public</strong> there, including where it starts and the ride date (in the
+        route&rsquo;s name). The address you typed and the start time aren&rsquo;t sent. Only use it on routes
         you&rsquo;re happy to share.</li>
       <li><strong>Generated files.</strong> The route maps and GPX files made for your
         request are written to the server temporarily and automatically deleted after

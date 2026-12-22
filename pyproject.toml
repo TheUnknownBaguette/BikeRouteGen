@@ -7,9 +7,9 @@ name = "windroute"
 version = "0.1.0"
 description = "Wind-smart cycling route generator (ride out into the wind, home with the tailwind)."
 readme = "README.md"
-requires-python = ">=3.9"   # zoneinfo (discord_bot) is 3.9+
+requires-python = ">=3.11"  # Pillow 13 needs it
 
-# Runtime deps with upper bounds so a future MAJOR (e.g. Flask 4, Pillow 13) can't
+# Runtime deps with upper bounds so a future MAJOR (e.g. Flask 4, Pillow 14) can't
 # silently break a fresh install months from now. Keep these in sync with
 # requirements.txt (which run.bat installs for the double-click web-app path).
 dependencies = [
@@ -18,7 +18,7 @@ dependencies = [
     "rich>=13.7,<16",
     "python-dateutil>=2.9,<3",
     "staticmap>=0.5.7,<1.0",
-    "Pillow>=10.3,<13",
+    "Pillow>=13,<14",
     "Flask>=3.1.1,<4",
     "waitress>=3.0.1,<4",
     "mcp>=2.3,<3",           # MCP server (claude.ai connector), Streamable HTTP

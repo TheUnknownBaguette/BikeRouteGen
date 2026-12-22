@@ -164,7 +164,7 @@ without doing any work) so the free instance doesn't sleep.
 | `ORS_API_KEY` | everything | OpenRouteService key (free: [signup](https://openrouteservice.org/dev/#/signup), 2,000 routes/day; a plan uses ~12–15). |
 | `ESRI_API_KEY` | address search (optional) | ArcGIS Location Platform key. It's sent to the browser for type-ahead, so restrict it by referrer. Without it Esri still answers today; the other geocoders are the fallback. |
 | `RWGPS_API_KEY`, `RWGPS_AUTH_TOKEN` | Send to Ride with GPS (optional) | Routes go into *that* account and are made public — a separate account works well. |
-| `RWGPS_SEND_PASSPHRASE` | (optional) | Makes the send button ask for a passphrase. |
+| `RWGPS_SEND_PASSPHRASE` | (optional) | Makes the send button ask for a passphrase. Recommended on a public site: without it any visitor can add public routes to that account. |
 | `MCP_SECRET` | Claude connector | 32+ random characters: `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `MCP_SAVED_STARTS` | (optional) | Your own starts, kept out of the public repo: `[{"name": "Home", "lat": 41.88, "lng": -87.63}]` |
 | `PUBLIC_URL` | (optional) | Base for connector links; default `https://bikeroutegen.onrender.com`. |

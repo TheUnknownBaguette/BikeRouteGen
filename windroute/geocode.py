@@ -53,6 +53,16 @@ ADDRESS_NOT_FOUND = ("Couldn't find that address. Pick one of the suggestions as
                      "roll out.")
 
 
+MAX_PLACE_CHARS = 200     # no real address is longer
+
+
+def check_length(text, what: str, most: int = MAX_PLACE_CHARS):
+    """ValueError for over-long text: some of the parsing below takes seconds on
+    thousands of characters, and it would hold up the whole site."""
+    if text is not None and len(str(text)) > most:
+        raise ValueError(f"That {what} is too long (at most {most} characters).")
+
+
 def house_number(place: str):
     """The leading house number of an address ("233 S Wacker Dr" -> "233"), or None."""
     m = re.match(r"\s*(\d+[A-Za-z]?)\s+\S", place or "")
@@ -159,6 +169,7 @@ def geocode(place: str, near=None):
     away). If only the street is found, its point is returned — the caller can
     tell with `missing_house_number` and say the start is approximate.
     """
+    check_length(place, "place")
     coords = _parse_coords(place)
     if coords:
         lat, lng = coords

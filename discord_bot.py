@@ -354,7 +354,7 @@ def send_and_post(plan_id: str, option: int, app_id: str, token: str) -> None:
         if not url:
             speed = inputs["pace"] if inputs["unit"] == "km" else inputs["pace"] * 1.609344
             data = cues.tcx_bytes(c.coords, c.eles, workoutmod.merged_cues(c, None, None),
-                                  name=card["rw_name"], start=result.when, speed_kmh=speed)
+                                  name=card["rw_name"], speed_kmh=speed)
             url = webapp.send_to_rwgps(data, card["rw_name"], card["rw_desc"],
                                        card["dlname"].rsplit(".", 1)[0] + ".tcx")["url"]
             job["rwgps"][option] = url

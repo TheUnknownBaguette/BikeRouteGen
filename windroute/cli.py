@@ -185,8 +185,7 @@ def plan(
             reasons = "\n".join(f"     - {r}" for r in opt.reasons)
             sent = ""
             if creds and (to_rwgps == "all" or i == 0):
-                sent = "\n     " + _send_to_rwgps(creds, gpx, c, opt, when, unit,
-                                                  label, wind)
+                sent = "\n     " + _send_to_rwgps(creds, gpx, c, opt, when, unit, wind)
             blocks.append(f"{tag}  [bold]{opt.name or opt.headline}[/]"
                           f" [dim]({opt.headline})[/]\n{reasons}\n"
                           f"     [dim]{png}  |  {gpx}[/]{sent}")
@@ -208,19 +207,18 @@ def plan(
         raise typer.Exit(code=1)
 
 
-def _send_to_rwgps(creds, gpx_path, c, opt, when, unit, label, wind) -> str:
+def _send_to_rwgps(creds, gpx_path, c, opt, when, unit, wind) -> str:
     """Upload one written GPX to Ride with GPS; returns a markup line for the panel."""
     per = 1.0 if unit == "km" else 1.0 / 1.609344
     name = (f"{opt.name or opt.headline} · {when:%b} {when.day} · "
             f"{c.distance_km * per:.1f} {unit} {c.shape}")
-    desc = "\n".join(x for x in [
-        label, f"Planned for {when:%a %b} {when.day}, {when:%H:%M}",
+    desc = "\n".join(x for x in [            # public: no start address or time
         f"Wind: {engine.wind_summary(c)}" if wind.known else "",
         "Made with windroute"] if x)
     data, filename = Path(gpx_path).read_bytes(), Path(gpx_path).name
     cue_list = cues.make_cues(c.coords, c.road_names)
     if cue_list:                                    # upload as TCX so it has turn cues
-        data = cues.tcx_bytes(c.coords, c.eles, cue_list, name=name, start=when)
+        data = cues.tcx_bytes(c.coords, c.eles, cue_list, name=name)
         filename = Path(gpx_path).with_suffix(".tcx").name
     try:
         with console.status("[cyan]Sending to Ride with GPS…"):
