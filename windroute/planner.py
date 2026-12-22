@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import bisect
 import concurrent.futures
+import functools
+import contextvars
 import datetime as dt
 import logging
 import threading
@@ -87,6 +89,16 @@ class _Stopwatch:
         return {**self.laps, "total": time.perf_counter() - self.t0}
 
 
+def _own_context(fn):
+    """Run `fn` in its own copy of the context, so what it sets there (`ors_deadline`) ends
+    with it instead of reaching the thread's next job."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        return contextvars.copy_context().run(fn, *args, **kwargs)
+    return run
+
+
+@_own_context
 def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road",
                 shapes=("loop", "lollipop", "rectangle"), surface_source="ors",
                 ride_area=None, tolerance=3.0, candidates=10, corrections=True,

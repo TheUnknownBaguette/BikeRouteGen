@@ -100,6 +100,18 @@ def test_no_call_waits_past_its_plans_deadline(ors):
     assert clock.now - t0 <= 21
 
 
+def test_a_plans_deadline_ends_with_it(monkeypatch):
+    _stub_planner(monkeypatch)
+    seen = []
+
+    def gen(*args, **k):
+        seen.append(routing.ors_deadline.get())
+        return [_out_back(29.0)]
+    monkeypatch.setattr(planner.engine, "generate_candidates", gen)
+    _plan()
+    assert seen[0] is not None and routing.ors_deadline.get() is None
+
+
 def test_the_same_call_is_answered_from_memory(ors):
     _, sent, _ = ors
     a, b = _leg(), _leg()
