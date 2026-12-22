@@ -17,7 +17,8 @@ def _cafe(east_m=0, at=TOWN, name="Philo Coffee", hours=""):
 
 def _leg_through(calls):
     """A router that goes straight a -> cafe -> b."""
-    def go(key, profile, pts, timeout):
+    def go(key, profile, pts, timeout, keep_spurs=False):
+        assert keep_spurs                # in and back out the same way is allowed here
         calls.append(pts)
         coords = [(la, lo) for lo, la in pts]
         d = sum(cafes._haversine_km(a, b) for a, b in zip(coords, coords[1:]))
@@ -80,7 +81,7 @@ def test_detour_goes_to_the_door_and_keeps_the_rest(monkeypatch):
 
 
 def test_a_long_detour_is_refused(monkeypatch):
-    def far(*a):
+    def far(*a, **k):
         return routing.OrsLeg([START, TOWN], [], 30.0, 1, 0, 0, 0, 0, ["a", "b"], 0)
     monkeypatch.setattr(routing, "_ors_directions", far)
     c = _out_back(20.0)
@@ -121,7 +122,7 @@ def test_no_cafe_and_no_answer_are_different_notes(monkeypatch):
 
 
 def test_a_refused_detour_keeps_the_route_and_says_how_far_off(monkeypatch):
-    def limited(*a):
+    def limited(*a, **k):
         raise RuntimeError("rate limit")
     monkeypatch.setattr(routing, "_ors_directions", limited)
     res = _planned(monkeypatch, [_cafe(east_m=500)], cafe_stop={"near_mi": 16})
@@ -159,3 +160,34 @@ def test_tool_output(monkeypatch, tmp_path):
     assert cafe["on_route"] and cafe["off_route_m"] == 0 and cafe["distance_mi"] > 8
     assert "09:20" < cafe["arrive_about"] < "12:00"
     assert "cafe" not in _result(b)["options"][0]
+
+
+def test_a_detour_that_gets_no_nearer_is_refused(monkeypatch):
+    def nowhere(key, profile, pts, timeout, keep_spurs):
+        a, b = (pts[0][1], pts[0][0]), (pts[2][1], pts[2][0])
+        return routing.OrsLeg([a, TOWN, b], [], 1.7, 1, 0, 0, 0, 0, ["a", "a", "b"], 0)
+    monkeypatch.setattr(routing, "_ors_directions", nowhere)
+    c = _out_back(20.0)
+    stop = cafes.best_stop(c, [_cafe(east_m=900)], _ask(near_mi=16))
+    assert cafes.detour(c, stop, _ask(near_mi=16), "k", "road") is None
+
+
+def test_only_the_cafe_leg_keeps_an_in_and_out(monkeypatch):
+    side = _destination(*TOWN, 90, 0.5)
+    line = [START, TOWN, side, TOWN, _destination(*TOWN, 0, 1)]
+
+    class Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"features": [{"geometry": {"coordinates": [[lo, la, 200.0]
+                                                               for la, lo in line]},
+                                  "properties": {"summary": {"distance": 16000.0}}}]}
+    monkeypatch.setattr(routing.requests, "post", lambda *a, **k: Resp())
+    pts = [[START[1], START[0]], [TOWN[1], TOWN[0]]]
+    assert side not in routing._ors_directions("k", "p", pts, 5).coords
+    kept = routing._ors_directions("k", "p", pts, 5, keep_spurs=True)
+    assert side in kept.coords and kept.dist_km == 16.0

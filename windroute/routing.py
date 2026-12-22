@@ -189,7 +189,7 @@ class OrsLeg(NamedTuple):
     poor: float
 
 
-def _ors_directions(api_key, profile, coordinates, timeout) -> OrsLeg:
+def _ors_directions(api_key, profile, coordinates, timeout, keep_spurs=False) -> OrsLeg:
     """One ORS directions call over an explicit list of through-waypoints.
 
     Returns an `OrsLeg` (coords, eles, dist_km, paved, unpaved, busy, path,
@@ -240,6 +240,10 @@ def _ors_directions(api_key, profile, coordinates, timeout) -> OrsLeg:
     poor = _poor_fraction(extras, coords)
     # Drop the little A->B->A spurs ORS sometimes emits; subtract their mileage
     # from the ORS road distance so the reported length matches the cleaned line.
+    # (`keep_spurs`: riding in to a stop and back out the same way is the point.)
+    if keep_spurs:
+        return OrsLeg(coords, eles, dist_km, paved, unpaved, busy, path, path_run_km,
+                      names, poor)
     clean, eles, names = _strip_backtracks(coords, eles, names=names)
     if len(clean) != len(coords):
         dist_km = max(0.0, dist_km - (_polyline_km(coords) - _polyline_km(clean)))

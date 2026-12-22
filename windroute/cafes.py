@@ -161,7 +161,8 @@ def detour(c, stop: Stop, ask: Ask, api_key, ride_type, timeout=20):
     profile = routing.PROFILE_BY_RIDE.get(ride_type, "cycling-regular")
     a, b = c.coords[i], c.coords[j]
     leg = routing._ors_directions(api_key, profile, [
-        [a[1], a[0]], [stop.cafe.lng, stop.cafe.lat], [b[1], b[0]]], timeout)
+        [a[1], a[0]], [stop.cafe.lng, stop.cafe.lat], [b[1], b[0]]], timeout,
+        keep_spurs=True)
     cut = cum[j] - cum[i]
     added = leg.dist_km - cut
     if len(leg.coords) < 2 or added > MAX_ADDED_KM:
@@ -190,6 +191,6 @@ def detour(c, stop: Stop, ask: Ask, api_key, ride_type, timeout=20):
     new_cum = _cum(out.coords)
     hit = min(_passes(out, stop.cafe, new_cum, new_cum[i],
                       new_cum[i + len(leg.coords) - 1]), default=None)
-    if hit is None or hit[0] >= stop.off_km:
-        return None                      # the router got no closer to the door
+    if hit is None or hit[0] > max(ON_ROUTE_KM, stop.off_km / 2.0):
+        return None                      # no road goes near the door
     return out, Stop(stop.cafe, hit[1], hit[0], detour_km=max(0.0, added))

@@ -166,6 +166,9 @@ windroute/
                   Intervals.icu distance-step text, effort course points (pure)
   learn.py        analyse imported trips -> rider profile + suggested weight changes (pure); geographic clustering + region_mismatch_note + save/load training-region archetype (Task 8)
   club.py         club mode: config, club roads grid, exits, route library
+  existing.py     a route from Ride with GPS / GPX / TCX as a Candidate; reversing one
+  conditions.py   temperature, rain, ice, daylight; best start times (Open-Meteo)
+  cafes.py        optional cafe stop: lookup, best pass, one-call detour
   cues.py         turn-by-turn cues + TCX course file (cues + effort course points)
   render.py       map image + GPX output
   cli.py          CLI front-end: plan / classify / mark / roads-import / corrections / forget / rwgps-login / import / learn / club-build
@@ -911,6 +914,40 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   - Live check (local uvicorn + MCP client, real APIs): CBC, 36 mi, Sat 9 AM, 2x12 tempo,
     SSW 11-12 mph: plan 11 s, 3 of 12 routes fit; top pick 33.4 mi lollipop, both tempos
     heading south into ~12 mph; steps 6.5+4.9+8.9+4.9+25.5+3 = 53.7 km = the route.
+  - **Short links (`/s/<id>`):** `webapp.store_short_link` keeps the share fragment in a
+    file for 7 days; only the connector makes them. Render's free disk is wiped on every
+    deploy, restart AND 15-minute idle spin-down, so today they (and plan ids, which are in
+    memory) last until the first of those.
+- **MCP round 2** (2026-12-22, branch `feature/mcp-round-2`). Old calls keep their meaning.
+  - **Labels:** steps keep the effort number, hyphenated ("SS 1" -> `SS-1`) so Intervals.icu
+    can't read it as a value; course points `SS1 go` / `SS1 end`.
+  - **`fit_workout_to_route`** (`existing.py`, `planner.fit_route`): RWGPS link/id, GPX/TCX
+    text or an earlier plan + option. No routing calls. Option 0 = as given, 1 = reversed;
+    `reverse` says whether turning round is better. Unmeasured fields are null, never 0.
+    A GPX has no road names, so corners come from the line's own angles.
+  - **`closest_fits`** (`workout.closest_fits`): only when nothing fits; relax `prefer`,
+    split an effort, or shorten <= 25%. Each carries the whole workout to resend.
+  - **Effort roads:** no effort on a path, trail, service or unnamed way beyond 0.1 km
+    (when names are known). Stop signs, lights, rail crossings, rough / unpaved and busy
+    road cost quality; the only window is still returned, marked. `road_quality` good / ok /
+    poor / unknown + `road_note`. OSM read per ~1 km tile (`surface.hazards_for`, at most
+    two reads, cached 7 days in memory). Many rural stop signs aren't in OSM: the note says
+    "no stops mapped", never "no stops". **The hazard query has not yet had a successful
+    live answer** (every Overpass mirror was down on Dec 22): check it on the first good day.
+  - **`duration_min`** instead of `distance`: planned at pace x hours, then up to 4 re-sized
+    candidates (`_retime_candidates`) if fewer than 3 routes land within 5%; error beyond 5%
+    costs score. Uses the full-route time, not `ride_hours` of a staged loop.
+  - **`get_conditions`** (`conditions.py`): its own forecast read, incl. yesterday (ice =
+    wet within 12 h before a freezing hour). `best_starts` drops hours already past using
+    the forecast's own UTC offset.
+  - **`cafe_stop`** (`cafes.py`): one small Overpass read for the area; routes with a cafe
+    come first, but never ahead of one that fits the workout; one ORS call per shown option
+    to detour <= 1.6 km (<= 5 km added). `_ors_directions(keep_spurs=True)` there: the usual
+    clean-up cuts an in-and-out, which is what a cafe stop is.
+  - **Overpass logs:** "OUTAGE" = no mirror answered; "BUG in the query" = HTTP 400.
+    The test suite now refuses real network connections (`conftest.py`).
+  - Not built: storage that survives a deploy (item 6, owner to choose), and `avoid_recent`
+    / past routes, which need it.
 
 ---
 
