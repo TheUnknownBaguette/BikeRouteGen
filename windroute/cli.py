@@ -52,7 +52,10 @@ def plan(
              "('233 S Wacker Dr, Chicago, IL'), or exact 'lat,lng' coordinates "
              "('41.8789,-87.6359'). Use an address/coords to start right where you "
              "reach the bike path."),
-    distance: float = typer.Option(..., "--distance", "-d", help="Ride distance."),
+    distance: float = typer.Option(None, "--distance", "-d", help="Ride distance."),
+    duration: float = typer.Option(
+        None, "--duration", help="Ride time in minutes, instead of --distance: distances "
+        "are chosen so the ride takes about that long at your pace in the wind."),
     tolerance: float = typer.Option(3.0, "--tolerance", "-t",
                                     help="Acceptable +/- distance buffer (same unit as -d)."),
     unit: str = typer.Option("mi", "--unit", help="'mi' or 'km'."),
@@ -135,7 +138,8 @@ def plan(
                 ride_area=ride_area, tolerance=tolerance, candidates=candidates,
                 corrections=corrections, corrections_file=corrections_file,
                 api_key=api_key, n_alternatives=2, classify=classify, refine=refine,
-                speed=speed)
+                speed=speed, duration_min=duration)
+        distance = round(result.distance, 1)
 
         wind, label, when = result.wind, result.location_label, result.when
         mode = result.surface_mode

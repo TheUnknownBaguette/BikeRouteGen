@@ -134,9 +134,11 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
         ride_type=inputs["ride_type"], shapes=inputs["shapes"],
         ride_area=inputs["ride_area"], tolerance=inputs["tolerance"],
         speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
+        duration_min=inputs["duration_min"],
         workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S)
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
+    inputs["distance"] = round(result.distance, 1)
     view = webapp.build_results(result, unit=inputs["unit"], ride_type=inputs["ride_type"],
                                 pace=inputs["pace"], distance=inputs["distance"],
                                 token=plan_id)
@@ -241,6 +243,10 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         "bike_lane_pct": round(opt_card["lane_pct"]),
         "turns": opt_card["turns"],
     }
+    if result.duration_min:
+        d["est_min"] = round(c.ride_hours * 60)
+        d["time_error_min"] = round(c.ride_hours * 60 - result.duration_min)
+        d["time_error_pct"] = round(c.time_error * 100, 1)
     if wk is not None and wk.efforts:
         d["workout_fits"] = bool(fit and fit.fits)
         d["workout_fit"] = fit.strength if fit else "none"    # strong | weak | none
@@ -364,7 +370,7 @@ mcp = MCPServer(
     "BikeRouteGen",
     instructions=(
         "Wind-smart cycling routes. plan_route returns a recommended route + alternatives "
-        "for a start, distance and start time, ridden into the wind while fresh with the "
+        "for a start, distance (or ride time) and start time, ridden into the wind while fresh with the "
         "tailwind home. Pass a workout to place structured efforts (e.g. tempo into the "
         "headwind) on the route and get an Intervals.icu workout with distance-based steps "
         "matched to it. If the rider already has a route, use fit_workout_to_route. Plans "
@@ -386,8 +392,12 @@ mcp = MCPServer(
 def plan_route(
     start: Annotated[str, Field(description="Saved start name (see list_saved_starts), "
                                             "an address, or 'lat,lng'.")],
-    distance: Annotated[float, Field(gt=0, le=155, description="Ride distance in `unit`.")],
     start_time: Annotated[str, Field(description=START_TIME_DOC)],
+    distance: Annotated[float | None, Field(gt=0, le=155, description="Ride distance in "
+                                            "`unit`. Give this OR duration_min.")] = None,
+    duration_min: Annotated[float | None, Field(ge=20, le=900, description="Ride time in "
+        "minutes instead of a distance: routes are sized so the wind-adjusted time lands "
+        "within ~5% (each option reports time_error_min / _pct).")] = None,
     unit: Annotated[Literal["mi", "km"], Field(description="Distance unit.")] = "mi",
     pace_mph: Annotated[float, Field(ge=5, le=30, description="Still-air average speed "
                                      "in mph (headwinds slow it, tailwinds speed it).")] = 17.0,
@@ -412,6 +422,10 @@ def plan_route(
         location, label = start.strip(), None
     if not location:
         return {"status": "error", "error": "start is empty"}
+    if (distance is None) == (duration_min is None):
+        return {"status": "error", "error": "Give exactly one of distance or duration_min."}
+    if duration_min is not None and duration_min / 60 * pace_mph > 155:
+        return {"status": "error", "error": "That ride would be over 155 miles; shorten it."}
     wk = workout.model_dump() if workout is not None else None
     try:
         workoutmod.parse_workout(wk)                       # bad input: answer now
@@ -426,6 +440,7 @@ def plan_route(
                                             "routing allowance; try again later."}
     pace = pace_mph if unit == "mi" else pace_mph * 1.609344   # planner reads `unit`s/h
     inputs = {"location": location, "label": label, "distance": distance, "unit": unit,
+              "duration_min": duration_min,
               "start": when, "ride_type": ride_type,
               "shapes": shapes or ["loop", "lollipop", "rectangle"],
               "ride_area": ride_area or direction or None, "tolerance": tolerance,

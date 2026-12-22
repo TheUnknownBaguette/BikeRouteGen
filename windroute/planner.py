@@ -47,6 +47,8 @@ class PlanResult:
     timings: dict = field(default_factory=dict)  # stage -> seconds, in pipeline order + "total"
     workout: "workout_mod.Workout | None" = None  # the parsed workout (None = none given)
     speed_mph: float = engine.DEFAULT_RIDE_SPEED_MPH  # the still-air pace planned at
+    distance: float | None = None      # distance planned at, in the caller's unit
+    duration_min: float | None = None  # the ride time asked for (plan by time)
     closest_fits: list = field(default_factory=list)   # workout.closest_fits, when no
                                        # route fits every effort: changes that would
     unknown: frozenset = frozenset()   # what couldn't be read off an existing route:
@@ -75,14 +77,15 @@ class _Stopwatch:
         return {**self.laps, "total": time.perf_counter() - self.t0}
 
 
-def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
+def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road",
                 shapes=("loop", "lollipop", "rectangle"), surface_source="ors",
                 ride_area=None, tolerance=3.0, candidates=10, corrections=True,
                 corrections_file=None, api_key=None, n_alternatives=2,
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
-                workout=None, lookup_wait_s=None, open_country=True) -> PlanResult:
+                workout=None, lookup_wait_s=None, open_country=True,
+                duration_min=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -118,6 +121,11 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     that on. Candidates aren't re-aimed when the rider picked a `ride_area` or a club
     start (its exits already lead out of town).
 
+    `duration_min` plans by time instead of `distance` (give exactly one): distances are
+    chosen so the ride, at your pace in the forecast wind, takes about that long. Routes
+    more than TIME_TOLERANCE off rank lower, and `Candidate.time_error` says how far off
+    each is. Costs at most TIME_RETRIES extra candidates' routing calls.
+
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
     each route carries `workout_fit` (placements). No efforts (None or
@@ -135,6 +143,13 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     else:
         shape_list = [str(s).strip().lower() for s in shapes if str(s).strip()]
     to_km = 1.609344 if unit.lower().startswith("mi") else 1.0
+    if (distance is None) == (duration_min is None):
+        raise ValueError("Give either a distance or a ride time, not both.")
+    if duration_min is not None:
+        if not MIN_DURATION_MIN <= duration_min:
+            raise ValueError(f"Ride time must be at least {MIN_DURATION_MIN:.0f} minutes.")
+        distance = (duration_min / 60.0
+                    * (speed or engine.DEFAULT_RIDE_SPEED_MPH * 1.609344 / to_km))
     target_km = distance * to_km
     if target_km > engine.MAX_RIDE_KM:            # before any lookups start
         raise ValueError(f"Rides are limited to {engine.MAX_RIDE_KM:.0f} km "
@@ -271,6 +286,13 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         shapes=shape_list, into_wind_bearing=aim, zone=zone,
         loop_geom=loop_geom, country_bearing=country,
         club_exits=club.exits_for(club_start) if club is not None and not own else None)
+    if duration_min is not None:
+        cands = cands + _retime_candidates(
+            cands, wind, speed_mph, duration_min, target_km, dict(
+                lat=lat, lng=lng, ride_type=ride_type, api_key=api_key,
+                into_wind_bearing=aim, zone=zone, loop_geom=loop_geom,
+                club_exits=(club.exits_for(club_start)
+                            if club is not None and not own else None)))
     if club is not None:
         mine = ([] if own
                 else club.library_candidates(club_start, target_km, tolerance_km))
@@ -362,6 +384,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     ranked = engine.evaluate(cands, wind, ride_type, target_km, tolerance_km,
                              weights=weights, busy_baseline=busy_baseline,
                              speed_mph=speed_mph)
+    if duration_min is not None:
+        ranked = _rank_by_time(ranked, wind, speed_mph, duration_min)
     sw.lap("score")
 
     # Local-search refinement (Task 6): squeeze more score out of the top few
@@ -384,6 +408,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
         ranked = engine.evaluate(cands, wind, ride_type, target_km, tolerance_km,
                                  weights=weights, busy_baseline=busy_baseline,
                                  speed_mph=speed_mph)
+        if duration_min is not None:
+            ranked = _rank_by_time(ranked, wind, speed_mph, duration_min)
         sw.lap("refine")
 
     closest = []
@@ -394,14 +420,19 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
             notes.append(note)
         sw.lap("effort_roads")
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
-        options = _workout_options(ranked, wind, ride_type, target_km, n_alternatives,
+        options = _workout_options(_on_time(ranked, n_alternatives), wind, ride_type, target_km, n_alternatives,
                                    notes)
         if not any(c.workout_fit.fits for c in ranked):
             closest = workout_mod.closest_fits(ranked, wind, workout, speed_mph)
         sw.lap("workout")
     else:
-        options = engine.select_route_options(ranked, wind, ride_type, target_km,
+        options = engine.select_route_options(_on_time(ranked, n_alternatives), wind,
+                                              ride_type, target_km,
                                               n_alternatives=n_alternatives)
+    if duration_min is not None and options and abs(
+            options[0].candidate.time_error) > TIME_TOLERANCE:
+        notes.append(f"time: no route came within {TIME_TOLERANCE * 100:.0f}% of "
+                     f"{duration_min:g} min; these are the closest")
     naming.name_plan(options, ranked)          # every shown route gets a unique name
     sw.lap("names")
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
@@ -409,7 +440,70 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                       region=region, data_confidence=data_confidence,
                       ors_calls=engine.ors_call_total() - ors_start,
                       timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
-                      closest_fits=closest)
+                      closest_fits=closest, distance=distance,
+                      duration_min=duration_min)
+
+
+MIN_DURATION_MIN = 20.0
+TIME_TOLERANCE = 0.05          # est. time this close to the asked time is "on time"
+TIME_COST = 5.0                # route score lost per unit of time error beyond that
+TIME_ENOUGH = 3                # this many on-time routes and nothing is re-sized
+TIME_RETRIES = 4               # at most this many re-sized candidates (~2 calls each)
+
+
+def _full_ride_hours(c, wind, speed_mph) -> float:
+    """Hours for the whole route at this pace in this wind. (`ride_hours` from the scorer
+    leaves out a staged ride's way to and from its loop.)"""
+    if not wind.known:
+        return engine._polyline_km(c.coords) / (max(1.0, speed_mph) * 1.609344)
+    fld = wind.field if wind.field is not None else engine._steady_field(wind)
+    return engine._ride_segments(c.coords, fld, max(1.0, speed_mph),
+                                 exposure=wind.exposure)[1]
+
+
+def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen) -> list:
+    """Extra candidates for a plan by time: routes come back longer or shorter than asked
+    (roads don't follow the drawn shape) and the wind isn't free, so each shape that
+    missed gets one more try, re-sized by how much its first route missed."""
+    want = duration_min / 60.0
+    ratios = [(c.shape, _full_ride_hours(c, wind, speed_mph) / want) for c in cands]
+    if sum(abs(r - 1.0) <= TIME_TOLERANCE for _, r in ratios) >= TIME_ENOUGH:
+        return []
+    first: dict = {}
+    for shape, r in ratios:
+        first.setdefault(shape, r)
+    off = [(s, r) for s, r in first.items()
+           if abs(r - 1.0) > TIME_TOLERANCE and s in engine.SHAPES and r > 0]
+
+    def again(shape, ratio):
+        km = min(target_km / max(0.5, min(2.0, ratio)), engine.MAX_RIDE_KM)
+        return engine.generate_candidates(target_km=km, n=1, shapes=(shape,), **gen)
+    out = []
+    for shape, ratio in off[:TIME_RETRIES]:
+        try:
+            out += again(shape, ratio)
+        except (RuntimeError, ValueError):       # rate limit / no route: keep what we have
+            break
+    return out
+
+
+def _rank_by_time(ranked, wind, speed_mph, duration_min) -> list:
+    """Set each route's full ride time and its error, and re-rank with a penalty past
+    TIME_TOLERANCE."""
+    for c in ranked:
+        c.ride_hours = _full_ride_hours(c, wind, speed_mph)
+        c.time_error = c.ride_hours * 60.0 / duration_min - 1.0
+        c.total_score -= TIME_COST * max(0.0, abs(c.time_error) - TIME_TOLERANCE)
+    return sorted(ranked, key=lambda c: c.total_score, reverse=True)
+
+
+def _on_time(ranked, n_alternatives) -> list:
+    """The routes to pick options from: only on-time ones when there are enough of them
+    (and, with a workout, one that fits it). A plan by distance: all of them."""
+    good = [c for c in ranked if c.time_error is None or abs(c.time_error) <= TIME_TOLERANCE]
+    fits = any(workout_mod.fits(c) for c in good) or not any(
+        workout_mod.fits(c) for c in ranked)
+    return good if len(good) > n_alternatives and fits else ranked
 
 
 def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=None,
