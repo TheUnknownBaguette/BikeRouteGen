@@ -501,7 +501,7 @@ def fits(c: Candidate) -> bool:
 # --------------------------------------------------------------------------- #
 # Tokens Intervals.icu reads as a duration / distance / target / repeat: kept out of
 # step labels so a road named "CR 5km" can't become part of the step.
-_TOKEN = re.compile(r"^(\d+(\.\d+)?(s|m|h|km|mi|%|w|rpm|x|bpm)|z\d|\d+x)$", re.I)
+_TOKEN = re.compile(r"^(\d+(\.\d+)?(s|m|h|km|mi|%|w|rpm|x|bpm)|z\d|\d+x\d*)$", re.I)
 _SAFE = re.compile(r"[^A-Za-z0-9 .'/&-]")
 
 
@@ -545,10 +545,35 @@ def _main_road(p: Profile, i, j) -> str:
     return max(far, key=far.get) if far else ""
 
 
-def _base_label(label: str) -> str:
-    """'Tempo 1' -> 'Tempo' (the step names the effort type, the header numbers it)."""
-    base = re.sub(r"\s*\d+$", "", label).strip()
-    return clean_name(base or label, 20) or "Effort"
+def step_label(label: str, limit: int = 20) -> str:
+    """'SS 1' -> 'SS-1': the effort's label, number kept, for a step line.
+
+    The number is joined on with a hyphen because a bare one could be read together
+    with what follows it ("SS 2 5.8km", "Tempo 1 Mill St"): Intervals.icu's parsing of
+    that isn't documented, and a number inside a word is safe either way."""
+    words = [w for w in clean_name(label, 60).split()]
+    out = []
+    for w in words:
+        if out and re.fullmatch(r"\d+(\.\d+)?", w):
+            out[-1] += "-" + w
+        else:
+            out.append(w)
+    text = " ".join(out)
+    if text[:1].isdigit():                       # "- 30/30 ..." could read as a step part
+        text = "Effort " + text
+    m = re.search(r"-\d+$", text)
+    if len(text) > limit and m:                  # shorten the words, never the number
+        return text[:limit - len(m.group())].rstrip(" -") + m.group()
+    return text[:limit].strip() or "Effort"
+
+
+def _short_label(label: str, limit: int = 6) -> str:
+    """'Threshold 2' -> 'Thres2': a head-unit course point name, number kept."""
+    s = re.sub(r"\s+", "", label)
+    m = re.search(r"\d+$", s)
+    if len(s) <= limit or not m or len(m.group()) >= limit:
+        return s[:limit]
+    return s[:limit - len(m.group())] + m.group()
 
 
 def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
@@ -582,7 +607,7 @@ def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
             marks.append((warm_km, "Endurance", _pct(*HOME_PCT), None))
         for k, (e, pl) in enumerate(zip(workout.efforts, places)):
             road = clean_name(pl.road)
-            marks.append((pl.start_km, f"{_base_label(e.label)} {road}".strip(),
+            marks.append((pl.start_km, f"{step_label(e.label)} {road}".strip(),
                           _pct(e.lo_pct, e.hi_pct), e.cadence_rpm))
             nxt = places[k + 1].start_km if k + 1 < len(places) else total - cool
             via = clean_name(_main_road(p, pl.i1, at(nxt)))
@@ -609,7 +634,7 @@ def workout_steps(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
 
 
 def step_line(label, km, pct, cadence=None) -> str:
-    """'- Tempo Race St 6.9km 78-83% 78rpm'."""
+    """'- Tempo-1 Race St 6.9km 78-83% 78rpm'."""
     rpm = f" {cadence}rpm" if cadence else ""
     return f"- {label} {_km_str(km)}km {pct}{rpm}"
 
@@ -665,7 +690,7 @@ def effort_course_points(fit: WorkoutFit | None, workout: Workout | None) -> lis
     out = []
     for k, pl in enumerate(fit.placements):
         e = efforts[k] if k < len(efforts) else None
-        short = re.sub(r"\s+", "", pl.label)[:6]
+        short = _short_label(pl.label)
         target = f" {_pct(e.lo_pct, e.hi_pct)}" if e else ""
         dur = f" {e.duration_min:g} min" if e else ""
         out.append({"i": pl.i0, "lat": pl.lat, "lng": pl.lng, "km": pl.start_km,

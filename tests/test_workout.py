@@ -160,9 +160,9 @@ def test_workout_text_matches_the_owner_style():
     text = _text(_out_back(30.0))
     steps = _steps(text)
     assert steps[0].startswith("- Warmup ") and steps[0].endswith(" 63-70%")
-    assert steps[1].startswith("- Tempo Race St ") and steps[1].endswith(" 78-83% 78rpm")
+    assert steps[1].startswith("- Tempo-1 Race St ") and steps[1].endswith(" 78-83% 78rpm")
     assert steps[2].startswith("- Easy via Race St ") and steps[2].endswith(" 60-68%")
-    assert steps[3].startswith("- Tempo Race St ")
+    assert steps[3].startswith("- Tempo-2 Race St ")
     assert re.match(r"^- Endurance Home \d+(\.\d)?km 65-72%$", steps[4]), steps[4]
     assert "Tempo 1: north on Race St (~km" in text
     assert text.startswith("Route: Test route from CBC.")
@@ -266,7 +266,7 @@ def test_late_first_effort_gets_warmup_then_endurance():
     assert steps[0].startswith("- Warmup ") and steps[1].startswith("- Endurance ")
     warm_km = float(re.search(r" (\d+(?:\.\d)?)km ", steps[0]).group(1))
     assert warm_km < 6.5                                   # ~15 min, not ~40
-    assert steps[2].startswith("- Tempo ")
+    assert steps[2].startswith("- Tempo-1 ")
     assert fit.fits
 
 
@@ -311,3 +311,25 @@ def test_overpass_failures_are_logged(monkeypatch, caplog):
         with pytest.raises(requests.Timeout):
             surface.overpass_json("[out:json];", 5, deadline_s=5)
     assert "Overpass overpass-api.de failed: Timeout" in caplog.text
+
+
+def test_effort_numbers_survive_in_a_form_that_cannot_read_as_a_step_part():
+    assert workout.step_label("SS 1") == "SS-1"
+    assert workout.step_label("Tempo") == "Tempo"
+    assert workout.step_label("Over 2 Under 3") == "Over-2 Under-3"
+    assert workout.step_label("Sweet Spot Intervals Long 12") == "Sweet Spot Interv-12"
+    assert workout.step_label("4x8 VO2 1") == "VO2-1"
+    spec = {**TEMPO_2X12, "efforts": [dict(e, label=f"SS {k + 1}", cadence_rpm=None)
+                                      for k, e in enumerate(TEMPO_2X12["efforts"])]}
+    c = _out_back(30.0, out_name="West Baker Road")
+    steps = _steps(_text(c, spec))
+    assert steps[1].startswith("- SS-1 West Baker Road ")
+    assert steps[3].startswith("- SS-2 West Baker Road ")
+    assert all(STEP_RE.match(ln) for ln in steps)
+    assert not any(re.search(r" \d+ ", ln) for ln in steps)        # no bare number
+
+
+def test_course_point_names_keep_the_effort_number():
+    assert workout._short_label("Threshold 1") == "Thres1"
+    assert workout._short_label("Threshold 2") == "Thres2"
+    assert workout._short_label("Tempo 1") == "Tempo1"

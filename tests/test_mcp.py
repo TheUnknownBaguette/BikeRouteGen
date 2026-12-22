@@ -154,7 +154,7 @@ def test_plan_route_with_a_workout_then_files_and_starts(monkeypatch, tmp_path):
     assert {"start_km", "end_km", "start_mi", "end_mi", "start_time", "end_time",
             "road", "headwind_mph", "grade_pct"} <= set(eff)
     text = top["intervals_workout"]
-    assert "- Tempo Race St " in text and text.rstrip().endswith("- Cooldown 3km 50%")
+    assert "- Tempo-1 Race St " in text and text.rstrip().endswith("- Cooldown 3km 50%")
     assert top["wind"]["headwind_pct"] > 0 and top["wind"]["tailwind_pct"] > 0
     assert len(json.dumps(plan)) < 20000          # small (the share link is most of it)
 
