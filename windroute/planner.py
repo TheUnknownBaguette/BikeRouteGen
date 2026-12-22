@@ -240,8 +240,12 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     region = None
     archetype = None
     if region_job is not None:
-        region = region_job.result()        # structured field; front-ends render it
-        archetype = region.archetype
+        try:
+            region = _lookup(region_job, REGION_WAIT_S)     # structured; front-ends render it
+            archetype = region.archetype
+        except concurrent.futures.TimeoutError:             # finishes into the cache
+            notes.append("terrain: the terrain check didn't come back in time, so this "
+                         "plan uses the standard settings")
         sw.lap("classify")                  # only the wait left after the wind fetch
 
     # Archetype-keyed tuning (Task 2): route-score weights, loop geometry, and the
@@ -841,7 +845,7 @@ def _with_cafe(pool, job, ask, n_alternatives, notes, arrive, efforts=False) -> 
     or just off the line, when there are enough; else those first. A route that fits the
     workout is never dropped for one that doesn't."""
     try:
-        found = job.result(timeout=CAFE_WAIT_S)
+        found = _lookup(job, CAFE_WAIT_S)
     except Exception:                                    # busy servers: plan without it
         notes.append("cafe: couldn't look up cafes just now, so no stop was planned "
                      "(asking again usually works)")
@@ -1147,7 +1151,7 @@ def _check_effort_roads(ranked, wind, workout, speed_mph, fast_src, read=True,
         return ""
     job = job or _background.submit(surface.hazards_for, runs)
     try:
-        found = job.result(timeout=EFFORT_ROADS_WAIT_S if wait_s is None else wait_s)
+        found = _lookup(job, EFFORT_ROADS_WAIT_S if wait_s is None else wait_s)
     except Exception as exc:                          # slow, or Overpass is down
         job.add_done_callback(lambda f: f.exception())
         log.warning("stops / lights / rail lookup not back: %s: %s", type(exc).__name__,
@@ -1353,6 +1357,28 @@ REFINE_CALLS_EACH = 5
 # roomy: in an outage each lookup holds its thread until its deadline, and the next plan's
 # lookups must not wait behind them
 _background = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+DOWN_WAIT_S = 1.0            # with every map server failing: time for a cached answer only
+REGION_WAIT_S = 15.0
+
+
+def _lookup(job, wait_s):
+    """The result of a background map lookup, waiting at most `wait_s`; about DOWN_WAIT_S
+    once every server is failing, even when that turns out mid-wait (on 2026-12-22 plans
+    spent 10 of their 15 s on servers that were down). TimeoutError when it isn't back; the
+    lookup keeps going and `finish_lookups` retries it."""
+    t0 = time.monotonic()
+    while True:
+        waited = time.monotonic() - t0
+        down = surface.servers_down()
+        left = (min(wait_s, DOWN_WAIT_S) if down else wait_s) - waited
+        done, _ = concurrent.futures.wait([job], timeout=max(0.0, min(left, 0.25)))
+        if done:
+            return job.result()
+        if left <= 0:
+            raise concurrent.futures.TimeoutError(
+                f"waited {waited:.1f} s" + (", every map server is failing" if down else ""))
+
+
 FAST_REACH_FRAC = 0.4        # loops/lollipops/rectangles stay within ~0.35 x distance
 FAST_WAIT_S = 8.0            # once routes are ready, wait at most this for the lookup;
                              # a slower one keeps going and is cached for the next plan
@@ -1549,16 +1575,16 @@ def _apply_fast_roads(cands, job=None, wait_s=None):
     """
     lines = [c.coords for c in cands]
     try:
-        src = (job.result(timeout=wait_s or FAST_WAIT_S) if job is not None else None)
+        src = _lookup(job, wait_s or FAST_WAIT_S) if job is not None else None
         if src is None or not all(src.covers(line) for line in lines):
-            src = surface.fast_roads_for(lines, deadline_s=15 if job is not None else 30)
+            src = surface.fast_roads_for(lines, deadline_s=DOWN_WAIT_S if surface.servers_down()
+                                         else 15 if job is not None else 30)
     except Exception as exc:                              # slow, or Overpass is down
         try:                            # the area isn't all in, but the routes' part may be
             src = surface.fast_roads_for(lines, deadline_s=0)
         except RuntimeError:
             if isinstance(exc, concurrent.futures.TimeoutError):
-                log.warning("traffic lookup: not back after waiting %.0f s",
-                            wait_s or FAST_WAIT_S)
+                log.warning("traffic lookup: not back in time (%s)", exc)
                 return TRAFFIC_LATE, None
             log.warning("traffic lookup failed: %s: %s", type(exc).__name__, str(exc)[:200])
             return ("traffic: couldn't check speed limits right now (OpenStreetMap "
@@ -1577,10 +1603,10 @@ def _apply_service_roads(cands, job, ride_type, wait_s=SERVICE_WAIT_S):
     """Set each candidate's service_frac from the background ServiceRoads read.
     Returns (note, src); on a slow or failed read the routes keep 0 and say so."""
     try:
-        src = job.result(timeout=wait_s)
-    except concurrent.futures.TimeoutError:
+        src = _lookup(job, wait_s)
+    except concurrent.futures.TimeoutError as exc:
         job.add_done_callback(lambda f: f.exception())   # finishes into the cache
-        log.warning("service-road lookup: not back after waiting %.0f s", wait_s)
+        log.warning("service-road lookup: not back in time (%s)", exc)
         return SERVICE_LATE, None
     except Exception as exc:
         log.warning("service-road lookup failed: %s: %s", type(exc).__name__,
