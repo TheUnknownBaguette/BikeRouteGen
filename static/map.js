@@ -35,8 +35,28 @@
   function store(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
   function load(key) { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { return null; } }
 
+  // Leaflet bug (1.9.4): pressing, dragging or scrolling the map during a flyTo stops
+  // it at an in-between zoom without a "zoomend", so the lines keep the old zoom's
+  // shape while the markers (arrows, start pin) have moved on, and the two no longer
+  // line up. Say the zoom ended whenever a flight is cut short, so the lines redraw.
+  function finishStoppedFlights(map) {
+    var flying = false, flyTo = map.flyTo, stop = map._stop;
+    map.flyTo = function () {
+      flyTo.apply(map, arguments);               // stops any earlier flight first
+      flying = true;
+      return map;
+    };
+    map.on("zoomend", function () { flying = false; });
+    map._stop = function () {
+      stop.call(map);
+      if (flying) { flying = false; map._moveEnd(true); }
+      return map;
+    };
+  }
+
   function makeMap(zoomPos) {
     var map = L.map(mapEl, { zoomControl: false, scrollWheelZoom: true });
+    finishStoppedFlights(map);
     L.control.zoom({ position: zoomPos }).addTo(map);
     var current = BASEMAPS[load(BASE_KEY)] ? load(BASE_KEY) : "map";
     var layer = null, buttons = {};
