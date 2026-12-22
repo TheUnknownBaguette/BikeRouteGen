@@ -390,3 +390,38 @@ def test_planner_offers_closest_fits_only_when_nothing_fits(monkeypatch):
     assert not any(c.workout_fit.fits for c in res.ranked)
     assert res.closest_fits and res.closest_fits[0]["candidate"] in res.ranked
     assert res.workout.efforts[0].duration_min == 25
+
+
+# --------------------------------------------------------------------------- #
+# "until": the place an effort really ends (Dec 22 live test)
+# --------------------------------------------------------------------------- #
+def _long_straight():
+    """25 km south-to-north, then right onto a county road: both efforts fit before it."""
+    pts = [_destination(*START, 0.0, 0.5 * i) for i in range(51)]
+    pts += [_destination(*pts[50], 90.0, 0.5 * i) for i in range(1, 21)]
+    return Candidate(coords=pts, distance_km=_polyline_km(pts), ascent_m=0, paved_frac=1,
+                     unpaved_frac=0, shape="loop",
+                     road_names=["Race St"] * 50 + ["County Road 200 North"] * 21)
+
+
+def test_two_efforts_never_end_at_the_same_far_off_turn():
+    c = _long_straight()
+    c.workout_fit = fit = _fit(c)
+    assert fit.fits
+    for pl in fit.placements:
+        if pl.end_km < 24.8:
+            assert pl.until == f"km {pl.end_km:.1f}, before the turn onto CR 200N"
+    assert fit.placements[0].until != fit.placements[1].until
+    text = workout.intervals_text(c, NORTH_WIND, workout.parse_workout(TEMPO_2X12), 17.0)
+    first = fit.placements[0]
+    assert f"until km {first.end_km:.1f}, before the turn onto CR 200N." in text
+    assert first.to_dict()["until"] == first.until
+
+
+def test_until_names_the_turn_only_when_the_effort_ends_there():
+    p = workout.route_profile(_long_straight(), NORTH_WIND, 17.0)
+    at = lambda km: min(range(len(p.km)), key=lambda i: abs(p.km[i] - km))
+    assert workout._until(p, at(24.9)) == "right onto County Road 200 North"
+    assert workout._until(p, at(25.1)) == "right onto County Road 200 North"
+    assert workout._until(p, at(24.6)).startswith("km 24.6, before the turn onto")
+    assert workout._until(p, at(30.0)) == "km 30.0"                  # nothing after it

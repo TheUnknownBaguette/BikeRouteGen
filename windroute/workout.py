@@ -482,16 +482,27 @@ def _compass8(deg: float) -> str:
     return _COMPASS8[int(((deg % 360) + 22.5) // 45) % 8]
 
 
+UNTIL_TURN_KM = 0.2           # a turn this close to where the effort stops marks its end
+
+
 def _until(p: Profile, j: int) -> str:
-    """What ends the window at point j: the next cue at/after it, else a km mark."""
+    """What ends the window at point j: the cue there ("right onto Mill Rd"), else the km
+    mark, with the next turn as the one it comes before."""
     km = p.km[j]
-    for q in p.cues:
-        if q["km"] >= km - 0.15:
-            text = q["text"]
-            if text.startswith("Turn "):
-                text = text[5:]
-            return text[0].lower() + text[1:]
-    return "the end of the straight"
+    near = min(p.cues, key=lambda q: abs(q["km"] - km), default=None)
+    if near is not None and abs(near["km"] - km) <= UNTIL_TURN_KM:
+        text = near["text"].removeprefix("Turn ")
+        return text[0].lower() + text[1:]
+    mark = f"km {km:.1f}"
+    q = next((q for q in p.cues if q["km"] > km), None)
+    if q is None:
+        return mark
+    road = short_road(q["road"])
+    if q["text"].startswith("Turn around"):
+        return f"{mark}, before you turn around"
+    if q["text"].startswith("Continue"):
+        return f"{mark}, before {road}"
+    return f"{mark}, before the turn" + (f" onto {road}" if road else "")
 
 
 def fit_workout(c: Candidate, wind: Wind, workout: Workout, speed_mph: float,
