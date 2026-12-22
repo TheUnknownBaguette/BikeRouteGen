@@ -567,7 +567,8 @@ mcp = MCPServer(
     "map. When no route fits every effort, `closest_fits` lists up to 3 changed workouts "
     "that would fit: nothing was changed, so ask the rider which they want, then resend "
     "with that `workout` (fits_route.option null = on a route not among the options). "
-    "If the answer has status 'running', call get_plan(plan_id) in ~10-15 s."))
+    "If the answer has status 'running', call get_plan(plan_id) in ~10-15 s. road_checks says "
+    "whether speed limits and stops were loaded, or are still loading (get_plan has them later)."))
 def plan_route(
     start: Annotated[str, Field(description="Saved start name (see list_saved_starts), "
                                             "an address, or 'lat,lng'.")],
@@ -733,7 +734,9 @@ def fit_workout_to_route(
 
 
 @mcp.tool(description="The result of a plan_route or fit_workout_to_route call that answered status 'running' "
-                      "(or any recent plan). Plans are kept for 7 days.")
+                      "(or any recent plan). When a plan's road_checks say 'loading', call this again "
+                      "a minute or two later: the same routes come back with the checks filled in. "
+                      "Plans are kept for 7 days.")
 def get_plan(plan_id: Annotated[str, Field(description="plan_id from plan_route.")]) -> dict[str, Any]:
     job = _job(plan_id)
     if job is not None:

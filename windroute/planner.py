@@ -21,6 +21,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
+import requests
 from dateutil import parser as dateparser
 
 from . import engine, exposure, surface, zones, regions, learn, naming
@@ -523,6 +524,7 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         ranked = _ride_past_cafes(options, ranked, cafe_ask, cafe_job, api_key, ride_type,
                                   wind, workout, speed_mph, duration_min, arrive, score,
                                   remake)
+        _cafe_first(options, path_cap)
         sw.lap("cafe")
     moved = duration_min is not None and _on_time_first(options, ranked, wind, speed_mph)
     if options and (moved or cafe_ask is not None):
@@ -652,7 +654,7 @@ def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen,
     return out
 
 
-LESS_PATH_TRIES = 4            # extra candidates when the usual ones ride paths too much
+LESS_PATH_TRIES = 3            # extra candidates when the usual ones ride paths too much
 PATH_FILL_OVER = 0.15          # alternatives stay within this of the limit when they can
 PATH_MORE_TRAFFIC = 0.05       # leaving the path may cost this much more busy road ...
 PATH_OK_TRAFFIC = 0.10         # ... or any amount up to this share of the ride
@@ -745,7 +747,9 @@ def _on_time(ranked, n_alternatives) -> list:
 
 
 CAFE_WAIT_S = 6.0              # wait at most this much longer for the cafe lookup
-CAFE_CALLS = 12                # routing calls a plan may spend on its cafe stops
+# An extra routing call that didn't work out: keep the route there is, never lose the plan
+ROUTING_FAILED = (RuntimeError, ValueError, requests.RequestException)
+CAFE_CALLS = 8                 # routing calls a plan may spend on its cafe stops
 CAFE_TRIES = 2                 # per shown option: cafes to try re-routing to
 CAFE_RESIZES = 2               # ... and, on a plan by time, re-sized routes to try
 
@@ -786,6 +790,24 @@ def _pick_cafe(c, found, ask, arrive):
     c.cafe = got[0] if got else None
 
 
+def _cafe_first(options, path_cap):
+    """A stop was asked for: when the pick doesn't go to one, the best option that does
+    leads, unless it misses the asked time, the workout or (by a lot) the path limit."""
+    top = options[0] if options else None
+    if top is None or (top.candidate.cafe is not None and top.candidate.cafe.included):
+        return
+    ok = [o for o in options[1:] if (c := o.candidate).cafe is not None and c.cafe.included
+          and _is_on_time(c) and (workout_mod.fits(c) or not workout_mod.fits(top.candidate))
+          and not _too_busy(c, top.candidate)
+          and (path_cap is None or c.path_frac <= max(path_cap + PATH_FILL_OVER,
+                                                      top.candidate.path_frac))]
+    if ok:
+        new = max(ok, key=lambda o: o.candidate.total_score)
+        options.remove(new)
+        options.insert(0, new)
+        top.lead = "variety"
+
+
 def _settle_cafe(c, wind, speed_mph):
     """Fill in a chosen stop's arrival time, and how far off a route left alone it is."""
     if c.cafe is None:
@@ -822,7 +844,7 @@ def _ride_past_cafes(options, ranked, ask, job, api_key, ride_type, wind, workou
             left[0] -= 1
             try:
                 new, at = cafes_mod.detour(c, stop, ask, api_key, ride_type)
-            except (RuntimeError, ValueError):           # rate limit / no way through
+            except ROUTING_FAILED:                       # rate limit / no way through
                 break
             if new is None:
                 tried[-1] = at
@@ -856,7 +878,7 @@ def _ride_past_cafes(options, ranked, ask, job, api_key, ride_type, wind, workou
             size /= max(0.5, min(2.0, off))
             try:
                 new = remake(c, size)
-            except (RuntimeError, ValueError):
+            except ROUTING_FAILED:
                 return None
             score([new])
             if efforts:

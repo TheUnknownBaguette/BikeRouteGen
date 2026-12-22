@@ -100,13 +100,13 @@ it like a password; change `MCP_SECRET` to revoke it.
 
 | Tool | What it does |
 |---|---|
-| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit **or** `duration_min`, **local** start time (required: the server runs in UTC), pace, ride type, optional shapes / ride area / direction / `workout` / `cafe_stop` / `avoid_recent`. Returns a `plan_id` and, per route: distance, climb, time, wind summary and headwind/tailwind share, road notes, effort placements, the Intervals.icu workout text and a share link. Past ~20 s it answers `status: running`. |
+| `plan_route` | start (saved start name, address or `lat,lng`), distance + unit **or** `duration_min`, **local** start time (required: the server runs in UTC), pace, ride type, optional shapes / ride area / direction / `workout` / `cafe_stop` / `avoid_recent` / `max_path_pct`. Returns a `plan_id` and, per route: distance, climb, time, wind summary and headwind/tailwind share, road notes, `path_pct`, effort placements, the Intervals.icu workout text and a share link. Past ~20 s it answers `status: running`. |
 | `fit_workout_to_route` | fits a `workout` to a route you already have: a Ride with GPS link, GPX/TCX text, or an earlier plan's option. Also checks it in reverse. |
-| `get_plan` | the result of a running or recent plan (kept 7 days with storage set up, else 6 h or until a restart). |
+| `get_plan` | the result of a running or recent plan (kept 7 days with storage set up, else 6 h or until a restart). Road checks that were slow (`road_checks: loading`) are filled in here once OpenStreetMap answers. |
 | `get_route_file` | GPX or TCX download link (1 h) with course points at every effort's start and end. |
 | `send_to_rwgps` | uploads the route (TCX, turn cues + effort points) and returns its Ride with GPS URL. |
 | `get_wind` | hourly wind (speed, gusts, direction) at a point or saved start — indoor or outdoor? Also warms the plan's lookups. |
-| `get_conditions` | hourly temperature, feels-like, rain, wind and gusts, sunrise/sunset, warnings; with `ride_min`, the best start times over up to 7 days. |
+| `get_conditions` | hourly temperature, feels-like, rain, wind and gusts, sunrise/sunset, warnings; with `ride_min`, up to 5 good daylight start times over up to 7 days, with rain amount (`allow_dark` includes the dark ones). |
 | `list_past_routes` | routes this connector sent to Ride with GPS (needs the storage below); replan one with `fit_workout_to_route`. |
 | `list_saved_starts` | the club starts plus `MCP_SAVED_STARTS`. |
 

@@ -601,6 +601,12 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   as the ride. So short trail segments stitching roads ride free; one long stretch (e.g.
   an out-and-back on a trail) gets hit. `W_PATH=0.6`. Run measured by `_waytype_run_km`
   (ORS positional `extras.waytype.values`) / `OverpassSurface.path_run_frac` (OSM).
+  **Since Dec 22, 2026 road rides also pay for the TOTAL share past 15%** (`W_PATH_SHARE`
+  0.8, owner's request after 26-39% path road options in the suburbs; below 15% is still
+  free). When too few candidates keep under it, 3 more are routed with `cycling-road`
+  (`_less_path_candidates`; no extra calls elsewhere). `max_path_pct` sets the limit. The
+  weight stays under the busy-road ones and `_too_busy` keeps the path when the way round
+  is busier; the note says why.
 - **Bike lanes** (on-road `cycleway=*` tags — invisible to ORS, OSM-only): measured as
   `bikelane_frac` ("Lane %" column, lanes option; only under `--surface-source osm|both`).
   The SCORED bonus is now the Oct 2026 markings rule (painted lane on a busy road
@@ -944,11 +950,22 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     costs score. Uses the full-route time, not `ride_hours` of a staged loop.
   - **`get_conditions`** (`conditions.py`): its own forecast read, incl. yesterday (ice =
     wet within 12 h before a freezing hour). `best_starts` drops hours already past using
-    the forecast's own UTC offset.
+    the forecast's own UTC offset. Rain warns from 0.05 in at any chance, and the amount
+    costs score. Starts that score 0 or run into the dark are left out (`allow_dark`);
+    an empty list comes with a `note`.
   - **`cafe_stop`** (`cafes.py`): one small Overpass read for the area; routes with a cafe
     come first, but never ahead of one that fits the workout; one ORS call per shown option
     to detour <= 1.6 km (<= 5 km added). `_ors_directions(keep_spurs=True)` there: the usual
-    clean-up cuts an in-and-out, which is what a cafe stop is.
+    clean-up cuts an in-and-out, which is what a cafe stop is. Picked 45-75% of the way
+    round (or near `near_mi`), 30+ min before closing when the hours can be read
+    (`hours.py`), on or within 300 m of the line if possible. After a detour a timed route
+    is made again smaller (at most `CAFE_CALLS` 8 ORS calls a plan; ORS allows 40 a minute);
+    if that fails the route is left alone and `Stop.visit_km` says what going would add.
+  - **Late road lookups:** what isn't back in time is in `PlanResult.missing`;
+    `finish_lookups` retries it for ~8 min in the background (cached, stored), and the
+    connector puts it in the plan (`apply_late`; `road_checks` = loaded / loading /
+    loaded_late / failed). Routes, order and effort places never change after the answer.
+    On Render the saved starts' areas are preloaded at startup (`preload_starts`).
   - **Overpass logs:** "OUTAGE" = no mirror answered; "BUG in the query" = HTTP 400.
     The test suite now refuses real network connections (`conftest.py`).
   - **Store (`windroute/store.py`):** Upstash Redis (owner's pick), REST over `requests`,

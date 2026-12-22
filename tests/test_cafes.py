@@ -2,6 +2,7 @@
 import datetime as dt
 
 import pytest
+import requests
 
 from tests.test_mcp import INIT, _call, _no_prefetch, _result, _run  # noqa: F401
 from tests.test_workout import NORTH_WIND, START, TEMPO_2X12, _out_back, _plan, _stub_planner
@@ -307,6 +308,36 @@ def test_when_no_size_works_the_route_is_left_alone_with_the_real_detour(monkeyp
     assert abs(top.time_error) <= planner.TIME_TOLERANCE        # the ride asked for
     assert not top.cafe.included and top.cafe.visit_km > 2 and top.cafe.visit_measured
     assert top.distance_km == pytest.approx(54, abs=.5)
+
+
+@pytest.mark.parametrize("fails_at", [1, 2])
+def test_a_rate_limit_on_an_extra_call_never_loses_the_plan(monkeypatch, fails_at):
+    calls = []
+
+    def limited(*a, **k):
+        calls.append(1)
+        if len(calls) >= fails_at:
+            raise requests.HTTPError("429 Client Error: Too Many Requests")
+        return _winding_leg(2.5)(*a, **k)
+    _, res = _timed(monkeypatch, [_at_km(20, "Miele", "24/7", east_m=1200)], limited)
+    top = res.options[0].candidate
+    assert not top.cafe.included and top.cafe.visit_km > 2
+    assert abs(top.time_error) <= planner.TIME_TOLERANCE
+
+
+def test_an_option_that_goes_to_the_cafe_leads_unless_its_mostly_path():
+    def opt(score, path=0.0, **stop):
+        c = _out_back(20.0)
+        c.total_score, c.path_frac, c.time_error = score, path, 0.01
+        c.cafe = cafes.Stop(_cafe(), 20, stop.pop("off", 0.0), **stop)
+        return planner.engine.RouteOption(c)
+    passes_by, trail, goes = opt(.7, off=1.5), opt(.6, path=.62), opt(.5, path=.16)
+    options = [passes_by, trail, goes]
+    planner._cafe_first(options, .15)
+    assert options == [goes, passes_by, trail]
+    options = [passes_by, trail]
+    planner._cafe_first(options, .15)
+    assert options[0] is passes_by
 
 
 def test_the_time_note_is_about_the_routes_shown():
