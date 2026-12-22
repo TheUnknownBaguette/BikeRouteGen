@@ -14,6 +14,17 @@ if ROOT not in sys.path:
 
 
 import pytest
+import urllib3.util.connection
+
+
+def _refuse(address, *a, **k):
+    raise OSError(f"the test suite is offline (tried {address[0]})")
+
+
+# A test that forgets to stub a lookup fails that lookup at once, instead of reaching a
+# real server and holding the run up (a stray Overpass read took ~40 s to give up).
+urllib3.util.connection.create_connection = _refuse
+
 
 
 @pytest.fixture(autouse=True)

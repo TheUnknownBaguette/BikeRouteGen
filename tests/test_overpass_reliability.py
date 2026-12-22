@@ -245,3 +245,25 @@ def test_a_mirror_asked_after_the_winner_keeps_its_place():
         assert surface._mirror_order() == [A, B, C, D]
     finally:
         restore()
+
+
+def _bad_query(*a):
+    resp = requests.Response()
+    resp.status_code = 400
+    raise requests.HTTPError("400 Bad Request", response=resp)
+
+
+def test_the_log_tells_an_outage_from_a_bug(caplog):
+    for behaviour, word in ((_fail, "OUTAGE"), (_bad_query, "BUG")):
+        restore = _stub({A: behaviour, B: _fail, C: _fail, D: _fail})
+        caplog.clear()
+        try:
+            with caplog.at_level("WARNING", logger="windroute.overpass"):
+                surface.overpass_json("q", 5, deadline_s=3.0)
+            raise AssertionError("should have raised")
+        except requests.RequestException:
+            pass
+        finally:
+            restore()
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert word in text and ({"OUTAGE", "BUG"} - {word}).pop() not in text

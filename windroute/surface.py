@@ -139,7 +139,12 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
     try:
         return _overpass_round(_mirror_order(url), query, timeout, deadline_s,
                                hedge_s, start)
-    except (requests.RequestException, ValueError, RuntimeError):
+    except (requests.RequestException, ValueError, RuntimeError) as exc:
+        if _refused_as_bad(exc):
+            log.error("Overpass rejected our query (HTTP 400): this is a BUG in the "
+                      "query, not an outage: %s", " ".join(query.split())[:300])
+            raise                         # asking again can't help
+        log.warning("Overpass OUTAGE: no mirror answered (%s)", type(exc).__name__)
         left = (None if deadline_s is None
                 else deadline_s - (time.monotonic() - start) - RETRY_PAUSE_S)
         if left is None or left < RETRY_MIN_LEFT_S:
@@ -147,6 +152,12 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
     time.sleep(RETRY_PAUSE_S)
     return _overpass_round(_mirror_order(url), query, timeout, left, hedge_s,
                            time.monotonic())
+
+
+def _refused_as_bad(exc) -> bool:
+    """True for HTTP 400: the server read our query and it's malformed. Everything else
+    (429, 504, timeouts, error pages) is the server's trouble."""
+    return getattr(getattr(exc, "response", None), "status_code", None) == 400
 
 
 RETRY_PAUSE_S = 1.5          # before the second round of a deadline read
@@ -190,7 +201,8 @@ def _overpass_round(urls, query, timeout, deadline_s, hedge_s, start):
             except (requests.RequestException, ValueError) as exc:
                 _mark_mirror(u, ok=False)
                 _log_failure(u, f"{type(exc).__name__}: {exc}")
-                last_exc, launch = exc, True
+                last_exc = last_exc if _refused_as_bad(last_exc) else exc
+                launch = True
                 continue
             _mark_mirror(u, ok=True)
             # A mirror asked BEFORE the winner and still silent goes to the back of
