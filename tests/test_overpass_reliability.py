@@ -373,3 +373,51 @@ def test_quarters_that_were_read_are_kept_for_the_next_try(server):
     assert surface.cached_fast_roads(41.45, -87.75, 41.55, -87.65)
     assert [b[:2] for b in asked] == [slow]                # not the tile, not the other three
     assert not surface._fast_parts
+
+
+# ---- every server failing: a plan doesn't wait on them ----
+def _never():
+    return planner.concurrent.futures.Future()
+
+
+def _timed(job, wait_s):
+    t = time.monotonic()
+    with pytest.raises(planner.concurrent.futures.TimeoutError):
+        planner._lookup(job, wait_s)
+    return time.monotonic() - t
+
+
+def test_one_failed_round_means_down_and_one_answer_ends_it():
+    restore = _stub(dict.fromkeys((A, B, C, D), _fail))
+    try:
+        assert not surface.servers_down()
+        with pytest.raises(requests.Timeout):
+            surface.overpass_json("q", 5)
+        assert surface.servers_down()
+        surface._mark_mirror(C, ok=True)
+        assert not surface.servers_down()                    # three sick ones isn't an outage
+        surface._mark_mirror(C, ok=False)
+        surface._mirror_failed[A] -= surface.OUTAGE_S         # an old failure doesn't count
+        assert not surface.servers_down()
+    finally:
+        restore()
+
+
+def test_plans_stop_waiting_when_the_servers_are_down(monkeypatch):
+    monkeypatch.setattr(planner, "DOWN_WAIT_S", 0.1)
+    down = [False]
+    monkeypatch.setattr(surface, "servers_down", lambda: down[0])
+    assert _timed(_never(), 0.6) >= 0.6                       # up: the usual wait
+    threading.Timer(0.3, lambda: down.__setitem__(0, True)).start()
+    assert _timed(_never(), 5) < 1.5                          # goes down mid-wait
+    assert _timed(_never(), 5) < 0.6
+    ready = _never()
+    ready.set_result("cached")
+    assert planner._lookup(ready, 5) == "cached"              # what we have is still used
+
+
+def test_lookup_passes_on_the_lookups_own_error():
+    job = _never()
+    job.set_exception(RuntimeError("no mirror"))
+    with pytest.raises(RuntimeError, match="no mirror"):
+        planner._lookup(job, 5)

@@ -94,6 +94,17 @@ def _mirror_order(url=None):
     return sorted(urls, key=lambda u: u in sick)          # stable: healthy ones first
 
 
+OUTAGE_S = 180.0
+
+
+def servers_down() -> bool:
+    """True when every mirror's last answer was a failure, all in the last OUTAGE_S: a plan
+    shouldn't wait on them. Lookups still run, and the first good answer ends it."""
+    now = time.monotonic()
+    with _mirror_lock:
+        return all(now - _mirror_failed.get(u, -OUTAGE_S) < OUTAGE_S for u in OVERPASS_MIRRORS)
+
+
 def _mark_mirror(url, ok):
     with _mirror_lock:
         if ok:
