@@ -63,10 +63,11 @@ def test_unroutable_points_still_give_the_old_message():
 def test_rate_limit_says_wait_a_minute():
     saved = routing.time.sleep
     routing.time.sleep = lambda s: None           # skip the 429 back-off pause
+    turn, routing._wait_for_ors_turn = routing._wait_for_ors_turn, lambda *a: None
     try:
         exc, _ = _plan_with(_Resp(429, {"error": "Rate Limit Exceeded"}))
     finally:
-        routing.time.sleep = saved
+        routing.time.sleep, routing._wait_for_ors_turn = saved, turn
     assert isinstance(exc, RuntimeError) and "Wait a minute" in str(exc)
 
 

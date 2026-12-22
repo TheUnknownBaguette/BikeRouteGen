@@ -537,6 +537,36 @@ def weights_for(archetype, ride_type="road") -> RouteWeights:
     return replace(base, w_path_share=0.0) if kind == "mixed" else base
 
 
+# Light wind (owner, 2026-12-22): "under about 8 mph, give wind less weight, and turns and
+# busy roads more". Fully so up to CALM_FULL_MPH, not at all from CALM_NONE_MPH on. Wind
+# still counts on the calmest day: a small tailwind home is worth having.
+CALM_FULL_MPH, CALM_NONE_MPH = 6.0, 9.0
+CALM_WIND = 0.5                # the wind weight that's left on a calm day
+CALM_TURNS = 2.0               # turns cost this many times as much
+CALM_BUSY = 1.5                # ... and busy, poor, fast and numbered roads this
+
+
+def calmness(wind: Wind, lat, lng, hours) -> float:
+    """0 (wind matters as usual) to 1 (a calm ride), from the mean wind over the ride."""
+    if not wind.known:
+        return 0.0
+    mph = (sum(wind.field.at(lat, lng, f * hours)[1] for f in (0, .5, 1)) / 3.0
+           if wind.field is not None else wind.speed_mph)
+    return max(0.0, min(1.0, (CALM_NONE_MPH - mph) / (CALM_NONE_MPH - CALM_FULL_MPH)))
+
+
+def for_light_wind(w: RouteWeights, calm: float) -> RouteWeights:
+    """`w` moved from the usual balance toward the calm-day one by `calm` (0-1)."""
+    if calm <= 0:
+        return w
+    busy = 1.0 + (CALM_BUSY - 1.0) * calm
+    return replace(w, w_wind=w.w_wind * (1.0 - (1.0 - CALM_WIND) * calm),
+                   w_turn=w.w_turn * (1.0 + (CALM_TURNS - 1.0) * calm),
+                   w_busy=w.w_busy * busy, w_poor=w.w_poor * busy, w_fast=w.w_fast * busy,
+                   w_national=w.w_national * busy, w_state=w.w_state * busy,
+                   w_town_state=w.w_town_state * busy)
+
+
 def loop_geom_for(archetype):
     """(loop_sides_tuple, detour) for an archetype (default grid-farmland)."""
     return LOOP_GEOM_BY_ARCHETYPE.get(archetype or "grid-farmland",
@@ -862,6 +892,9 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None,
                            f"{c.path_run_frac * 100:.0f}% stretch)")
         else:
             reasons.append(f"{c.path_frac * 100:.0f}% path (connectors)")
+    if c.twisty_cost > 0:
+        reasons.append(f"many turns: {c.turns}, "
+                       f"{c.turns / max(c.distance_km / 1.609344, 1.0):.1f} per mile")
     return reasons
 
 
@@ -931,8 +964,11 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
     # Hold tangled routes in reserve so they never get surfaced as an alternative
     # just for being a different shape; they're drawn on only if nothing cleaner is
     # distinct enough to fill a slot.
-    pool = [c for c in ranked[1:] if _messy_per_km(c) <= TIDY_OPTION_MAX_PER_KM]
-    reserve = [c for c in ranked[1:] if _messy_per_km(c) > TIDY_OPTION_MAX_PER_KM]
+    # The same for one with far more turns than a simpler route that would do.
+    def last_resort(c):
+        return _messy_per_km(c) > TIDY_OPTION_MAX_PER_KM or c.twisty_cost > 0
+    pool = [c for c in ranked[1:] if not last_resort(c)]
+    reserve = [c for c in ranked[1:] if last_resort(c)]
     chosen: list = []
 
     have_lane = any(c.bikelane_frac > 0 for c in ranked)

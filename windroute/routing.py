@@ -5,7 +5,9 @@ scoring is in `scoring`.
 """
 from __future__ import annotations
 
+import collections
 import concurrent.futures
+import logging
 import math
 import threading
 import time
@@ -41,6 +43,43 @@ def _count_ors_call():
 # (Oct 2026). The old host now answers every request with 403 "Quota exceeded", even
 # with quota left — if that reappears with a full dashboard, check for another move.
 ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions/{profile}/geojson"
+
+
+log = logging.getLogger("windroute.lookups")
+
+# The free plan allows 40 routing calls a minute. Two plans at once ask for more, and until
+# 2026-12-22 a route whose call was refused was dropped without a word (the best one of a
+# live test). So calls are spaced to stay under the limit, a refused one waits and asks
+# again, and the same call is answered from memory for a while.
+ORS_PER_MIN = 38
+ORS_MAX_WAIT_S = 45.0                 # longest a call waits in all, turns and pauses together
+ORS_BACKOFF_S = (2.5, 8.0, 20.0)      # pauses after a 429
+ORS_CACHE_S = 3600.0
+ORS_CACHE_MAX = 120                   # legs; ~0.2 MB each
+_ors_times: dict = {}                 # api key -> deque of when its last calls went out
+_ors_cache: dict = {}                 # (profile, points) -> (when, Future of the leg)
+_ors_lock = threading.Lock()
+
+
+def clear_ors_cache():
+    with _ors_lock:
+        _ors_cache.clear()
+        _ors_times.clear()
+
+
+def _wait_for_ors_turn(api_key, end):
+    """Hold a call back while the last minute's calls are at the limit (till `end` at most)."""
+    while True:
+        now = time.monotonic()
+        with _ors_lock:
+            sent = _ors_times.setdefault(api_key, collections.deque())
+            while sent and now - sent[0] >= 60.0:
+                sent.popleft()
+            if len(sent) < ORS_PER_MIN or now >= end:
+                sent.append(now)
+                return
+            wait = 60.0 - (now - sent[0])
+        time.sleep(max(0.05, min(wait, end - now)))
 
 
 class OrsAccessError(RuntimeError):
@@ -193,6 +232,35 @@ class OrsLeg(NamedTuple):
 
 
 def _ors_directions(api_key, profile, coordinates, timeout, keep_spurs=False) -> OrsLeg:
+    """`_fetch_ors_leg`, answered from memory when the same call was made within
+    ORS_CACHE_S; a plan that needs one another plan is waiting on shares its answer."""
+    key = (profile, keep_spurs, tuple((round(p[0], 6), round(p[1], 6)) for p in coordinates))
+    now = time.monotonic()
+    with _ors_lock:
+        hit = _ors_cache.get(key)
+        mine = hit is None or now - hit[0] > ORS_CACHE_S
+        if mine:
+            fut = concurrent.futures.Future()
+            _ors_cache.pop(key, None)
+            _ors_cache[key] = (now, fut)
+            while len(_ors_cache) > ORS_CACHE_MAX:
+                del _ors_cache[next(iter(_ors_cache))]
+        else:
+            fut = hit[1]
+    if mine:
+        try:
+            fut.set_result(_fetch_ors_leg(api_key, profile, coordinates, timeout, keep_spurs))
+        except BaseException as exc:
+            with _ors_lock:                      # a failure is never kept
+                if _ors_cache.get(key, (0, None))[1] is fut:
+                    del _ors_cache[key]
+            fut.set_exception(exc)
+    leg = fut.result()
+    return leg._replace(**{f: list(v) for f, v in leg._asdict().items()
+                           if isinstance(v, list)})          # callers may change theirs
+
+
+def _fetch_ors_leg(api_key, profile, coordinates, timeout, keep_spurs=False) -> OrsLeg:
     """One ORS directions call over an explicit list of through-waypoints.
 
     Returns an `OrsLeg` (coords, eles, dist_km, paved, unpaved, busy, path,
@@ -219,9 +287,15 @@ def _ors_directions(api_key, profile, coordinates, timeout, keep_spurs=False) ->
     }
 
     _count_ors_call()
+    end = time.monotonic() + ORS_MAX_WAIT_S
+    _wait_for_ors_turn(api_key, end)
     resp = requests.post(url, json=body, headers=headers, timeout=timeout)
-    if resp.status_code == 429:                  # rate limited — back off once
-        time.sleep(2.5)
+    for pause in ORS_BACKOFF_S:
+        if resp.status_code != 429 or time.monotonic() + pause > end:
+            break
+        log.warning("routing: rate limited; asking again in %.0f s", pause)
+        time.sleep(pause)
+        _wait_for_ors_turn(api_key, end)
         resp = requests.post(url, json=body, headers=headers, timeout=timeout)
     _check_ors_access(resp)                      # quota used up / bad key: stop, say so
     resp.raise_for_status()
@@ -757,7 +831,7 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
                         n=8, timeout=40,
                         shapes=("loop",), into_wind_bearing=None, zone=None,
                         loop_geom=None, workers=ORS_MAX_WORKERS, club_exits=None,
-                        country_bearing=None, profile=None):
+                        country_bearing=None, profile=None, lost=None):
     """Generate `n` candidate routes of ~target_km from (lat, lng).
 
     `shapes` chooses which route forms to produce ("loop", "lollipop", "rectangle",
@@ -785,6 +859,9 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
 
     `profile` overrides the ride type's ORS profile (LESS_PATH_PROFILE: a few road-ride
     candidates that stay off paths).
+
+    `lost`: a list that gets the shape of every route the service was too busy to send, so
+    the caller can say that a good one may be missing.
 
     `workers` bounds how many candidate ORS calls run concurrently (each candidate
     is an independent round-trip). The default turns ~12 sequential calls into a few
@@ -884,7 +961,14 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
                 slots[futures[fut]] = fut.result()
             except requests.RequestException as exc:   # bad seed, timeout, dropped
                 resp = getattr(exc, "response", None)     # connection: skip, keep the rest
+                busy = resp is None or resp.status_code == 429 or resp.status_code >= 500
                 rate_limited = rate_limited or (resp is not None and resp.status_code == 429)
+                shape, idx = specs[futures[fut]]
+                log.warning("routing: %s %d dropped: %s: %s", shape, idx + 1,
+                            type(exc).__name__, resp.status_code if resp is not None
+                            else "no answer")
+                if busy and lost is not None:
+                    lost.append(shape)
             except OrsAccessError as exc:         # the key itself was refused: every
                 access_error = access_error or exc     # other call will fail too
                 for other in futures:

@@ -976,6 +976,16 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     at a time, each cached and stored; retries ask only for missing tiles the routes pass
     through; a tile that's too big is read in quarters; `OverpassTooBig` never marks a
     mirror sick; two failures with nothing read ends the try.
+  - **Routing calls (Dec 22):** OpenRouteService allows 40 a minute. Two plans at once went
+    over it and a refused route was dropped silently (it cost a live test its best route).
+    `routing._wait_for_ors_turn` spaces calls (38/min per key), a 429 waits and retries (45 s
+    in all), identical calls share one answer for an hour, and what's still lost is logged
+    and put in the plan's notes ("routes: ...").
+  - **Light wind and mazes (Dec 22, owner's request):** `scoring.for_light_wind` halves the
+    wind weight, doubles turns and raises busy roads 1.5x at a mean of 6 mph or less, fading
+    out by 9; wind never drops to nothing. Over 1.5 turns a mile costs up to 0.8 of score
+    (`planner._charge_twisty`), only when a simpler route meets the same limits; such a
+    route is also the last choice as an alternative.
   - **Overpass logs:** "OUTAGE" = no mirror answered; "BUG in the query" = HTTP 400.
     The test suite now refuses real network connections (`conftest.py`).
   - **Store (`windroute/store.py`):** Upstash Redis (owner's pick), REST over `requests`,

@@ -315,13 +315,14 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         sw.lap("country")
 
     ors_start = engine.ors_call_total()           # count this plan's routing calls (Task C2)
+    lost: list = []                               # routes the service was too busy to send
     cands = engine.generate_candidates(
-        lat, lng, target_km, ride_type, api_key, n=candidates,
+        lat, lng, target_km, ride_type, api_key, n=candidates, lost=lost,
         shapes=shape_list, into_wind_bearing=aim, zone=zone,
         loop_geom=loop_geom, country_bearing=country,
         club_exits=club.exits_for(club_start) if club is not None and not own else None)
     again = dict(lat=lat, lng=lng, ride_type=ride_type, api_key=api_key,
-                 into_wind_bearing=aim, zone=zone, loop_geom=loop_geom,
+                 into_wind_bearing=aim, zone=zone, loop_geom=loop_geom, lost=lost,
                  club_exits=(club.exits_for(club_start)
                              if club is not None and not own else None))
     if path_cap is not None:
@@ -425,17 +426,29 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         sw.lap("exposure")
     ridden = recent.cells(avoid_routes) if avoid_routes else set()
 
+    # light wind: the line matters less, turns and busy roads more (the same for all routes)
+    ride_h = target_km / (max(1.0, speed_mph) * 1.609344)
+    weights = engine.scoring.for_light_wind(
+        weights or engine.scoring.weights_for(None, ride_type),
+        engine.scoring.calmness(wind, lat, lng, ride_h))
+    simpler = [False]                    # is there a simple route that will do?
+
     def score(routes):
         """`engine.evaluate` plus this plan's own terms, best first."""
         out = engine.evaluate(routes, wind, ride_type, target_km, tolerance_km,
                               weights=weights, busy_baseline=busy_baseline,
                               speed_mph=speed_mph)
+        if simpler[0]:
+            _charge_twisty(out)
         if duration_min is not None:
             out = _rank_by_time(out, wind, speed_mph, duration_min)
         if ridden:
             out = _rank_by_recent(out, ridden)
         return out
     ranked = score(cands)
+    if _simpler_exists(ranked, target_km, tolerance_km, path_cap, duration_min is not None):
+        simpler[0] = True
+        ranked = score(cands)
     sw.lap("score")
 
     # Local-search refinement (Task 6): squeeze more score out of the top few
@@ -544,6 +557,9 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                          f"one that does")
     if any(n.startswith("cafe: couldn't look up") for n in notes):
         missing["cafes"] = lambda: cafes_mod.cafes_near(lat, lng, target_km / 2.0)
+    if lost:
+        notes.append(f"routes: the routing service was too busy to send {len(lost)} of the "
+                     f"routes tried, so a better one may be missing; plan again in a minute")
     naming.name_plan(options, ranked)          # every shown route gets a unique name
     sw.lap("names")
     return PlanResult(location_label=label, when=when, wind=wind, zone=zone,
@@ -685,6 +701,35 @@ def _path_limit(cap, asked) -> float:
     """The most path an alternative may have: the limit itself when the rider set it, a
     little more for the usual one."""
     return cap if asked else cap + PATH_FILL_OVER
+
+
+TWISTY_PER_MI = 1.5            # more turns than this per mile is a maze ...
+TWISTY_COST = 1.0              # ... score lost per turn a mile beyond that
+TWISTY_MAX = 0.8
+
+
+def _turns_per_mi(c) -> float:
+    return c.turns / max(c.distance_km / 1.609344, 1.0)
+
+
+def _simpler_exists(ranked, target_km, tolerance_km, cap, timed) -> bool:
+    """A route without many turns that meets the plan's limits (time or distance, paths) and
+    isn't clearly busier than the best twisty one."""
+    twisty = [c for c in ranked if _turns_per_mi(c) > TWISTY_PER_MI]
+    if not twisty:
+        return False
+    return any(_turns_per_mi(c) <= TWISTY_PER_MI and (cap is None or c.path_frac <= cap)
+               and (_is_on_time(c) if timed else
+                    abs(c.distance_km - target_km) <= max(tolerance_km, 0.1 * target_km))
+               and not _too_busy(c, twisty[0]) for c in ranked)
+
+
+def _charge_twisty(routes):
+    for c in routes:
+        c.twisty_cost = min(TWISTY_MAX, TWISTY_COST * max(0.0, _turns_per_mi(c)
+                                                          - TWISTY_PER_MI))
+        c.total_score -= c.twisty_cost
+    routes.sort(key=lambda c: c.total_score, reverse=True)
 
 
 def _under_path_cap(pool, cap, asked) -> list:

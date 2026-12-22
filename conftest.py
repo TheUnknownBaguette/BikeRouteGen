@@ -38,6 +38,13 @@ def _no_store(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_routing():
+    """No routing answers or call counts left over from another test."""
+    from windroute import routing
+    routing.clear_ors_cache()
+
+
+@pytest.fixture(autouse=True)
 def _no_esri(monkeypatch):
     """Keep the suite offline: the Esri geocoder answers nothing unless a test
     stubs it itself (geocode() and /suggest try it first)."""
