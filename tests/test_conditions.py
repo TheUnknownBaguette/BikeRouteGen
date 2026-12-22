@@ -145,3 +145,53 @@ def test_tool_says_when_the_forecast_is_down(monkeypatch):
     _, r = _run([INIT, _call("get_conditions", {"start": "CBC",
                                                 "start_time": "2026-12-22T10:00"})])
     assert "Try again" in _result(r)["error"]
+
+
+# --------------------------------------------------------------------------- #
+# Dec 22 live test: rain amount, and only good daylight starts
+# --------------------------------------------------------------------------- #
+def test_a_wet_ride_warns_whatever_the_chance_and_says_how_much():
+    wet = _data(precipitation_probability={k: 43 for k in range(32, 34)},
+                precipitation={32: 0.14, 33: 0.10})                   # 8-10 AM today
+    fc = cond.parse(wet)
+    assert _problems(fc, hour=8)["rain"] == "43% chance of rain or snow, 0.24 in"
+    drizzle = cond.parse(_data(precipitation={32: 0.02, 33: 0.02}))
+    assert "rain" not in _problems(drizzle, hour=8)
+    top = cond.best_windows(fc, 120, _at(1, 8), _at(1, 8), cond.Limits())
+    assert top[0]["precip_in"] == 0.24 and "43% chance of rain, 0.24 in" in top[0]["reason"]
+    # the amount counts: same chance, less rain, better score
+    less = cond.parse(_data(precipitation_probability={k: 43 for k in range(32, 34)}))
+    assert cond.best_windows(less, 120, _at(1, 8), _at(1, 8))[0]["score"] > top[0]["score"] + 40
+
+
+def test_no_start_in_the_dark_unless_asked():
+    fc = cond.parse(_data())
+    out = cond.best_windows(fc, 120, _at(1, 0), _at(3, 23))
+    assert out and all(dt.time(7, 15) <= w["start"].time() <= dt.time(14, 30) for w in out)
+    night = cond.best_windows(fc, 120, _at(2, 18), _at(2, 23), allow_dark=True)
+    assert night and "dark" in night[0]["problems"] and night[0]["score"] > 0
+    assert cond.best_windows(fc, 120, _at(2, 18), _at(2, 23)) == []
+    assert "daylight" in cond.why_none(fc, 120, _at(2, 18), _at(2, 23))
+
+
+def test_bad_days_give_fewer_starts_and_none_gives_a_reason():
+    storm = {k: 45.0 for k in range(24, 72)}
+    bad = dict(wind_gusts_10m=storm, wind_speed_10m={k: 28.0 for k in range(24, 72)},
+               precipitation={k: 0.1 for k in range(24, 72)})
+    fc = cond.parse(_data(**bad))
+    assert cond.best_windows(fc, 120, _at(1, 0), _at(2, 23)) == []
+    why = cond.why_none(fc, 120, _at(1, 0), _at(2, 23))
+    assert "gusts to 45 mph" in why and "\n" not in why
+    some = cond.best_windows(fc, 120, _at(1, 0), _at(3, 23))        # one good day after
+    assert 0 < len(some) < 5 and all(w["start"].date() == _at(3, 0).date() for w in some)
+    assert all(w["score"] > 0 for w in some)
+
+
+def test_the_tool_returns_an_empty_list_with_a_note(monkeypatch):
+    monkeypatch.setattr(cond, "get_forecast", lambda lat, lng: cond.parse(_data()))
+    args = {"start": "CBC", "start_time": "2026-12-22T18:00", "ride_min": 120}
+    _, a, b = _run([INIT, _call("get_conditions", args),
+                    _call("get_conditions", {**args, "allow_dark": True}, 3)])
+    a, b = _result(a), _result(b)
+    assert a["best_starts"] == [] and "allow_dark" in a["note"]
+    assert b["best_starts"][0]["precip_in"] == 0 and "note" not in b

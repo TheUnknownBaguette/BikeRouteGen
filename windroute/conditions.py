@@ -37,6 +37,7 @@ class Limits:
     wind_mph: float = SUSTAINED_WARN_MPH
     feels_f: float = 35.0
     rain_pct: float = 50.0
+    rain_in: float = 0.05     # this much over the ride is a wet ride, whatever the chance
 
 
 @dataclass
@@ -108,6 +109,11 @@ def _max(rows, key, default=0.0):
     return max((r[key] for r in rows if r[key] is not None), default=default)
 
 
+def _amount(rows) -> float:
+    """Inches of rain (or melted snow) forecast over these hours."""
+    return round(sum(r["precip_in"] or 0.0 for r in rows), 2)
+
+
 def _feels(row):
     return row["feels_f"] if row["feels_f"] is not None else row["temp_f"]
 
@@ -142,8 +148,8 @@ def problems(fc: Forecast, start, end, lim: Limits, daylight=True) -> dict:
     cold = min(_feels(r) for r in rows)
     if cold < lim.feels_f:
         out["cold"] = f"feels like {cold:.0f} F at the coldest"
-    pct, amount = _max(rows, "precip_pct"), sum(r["precip_in"] or 0.0 for r in rows)
-    if pct >= lim.rain_pct:
+    pct, amount = _max(rows, "precip_pct"), _amount(rows)
+    if pct >= lim.rain_pct or amount >= lim.rain_in:
         out["rain"] = f"{pct:.0f}% chance of rain or snow" + (
             f", {amount:.2f} in" if amount >= WET_IN else "")
     if icy(fc, rows):
@@ -159,17 +165,16 @@ def problems(fc: Forecast, start, end, lim: Limits, daylight=True) -> dict:
 
 # How much each problem costs a start time, next to the everyday comfort terms below
 _PROBLEM_COST = {"gusts": 40, "wind": 30, "cold": 25, "rain": 40, "ice": 70, "dark": 60}
+DARK_OK_COST = 20             # ... in the dark when the rider said that's fine
+RAIN_COST_PER_IN = 100.0      # on top of the chance: 0.1 in costs 10 points ...
+RAIN_COST_MAX = 40.0          # ... up to this
 WIND_FREE_MPH = 8.0
 COMFORT_F = (50.0, 85.0)
 SAME_SPELL_H = 3              # suggested starts are at least this far apart
 
 
-def best_windows(fc: Forecast, ride_min: float, first: dt.datetime, last: dt.datetime,
-                 lim: Limits | None = None, top: int = 5) -> list:
-    """The best hours to start a ride of `ride_min` between `first` and `last`, best
-    first: [{"start", "end", "score", "reason", "problems"}]. Starts already past, and
-    those the forecast doesn't cover to the finish, are left out."""
-    lim = lim or Limits()
+def _scored(fc: Forecast, ride_min, first, last, lim, allow_dark) -> list:
+    """Every hour a ride could start in the range: [(cost, start, end, rows, problems)]."""
     ride = dt.timedelta(minutes=ride_min)
     now = fc.now()
     horizon = fc.rows[-1]["time"] + dt.timedelta(hours=1) if fc.rows else now
@@ -182,31 +187,66 @@ def best_windows(fc: Forecast, ride_min: float, first: dt.datetime, last: dt.dat
         bad = problems(fc, start, end, lim)
         cold, hot = min(_feels(q) for q in rows), max(_feels(q) for q in rows)
         wind = sum(q["wind_mph"] for q in rows) / len(rows)
-        cost = (sum(_PROBLEM_COST[k] for k in bad)
+        cost = (sum(DARK_OK_COST if k == "dark" and allow_dark else _PROBLEM_COST[k]
+                    for k in bad)
                 + 1.5 * max(0.0, wind - WIND_FREE_MPH)
                 + 0.5 * max(0.0, _max(rows, "gust_mph") - 15.0)
                 + 0.8 * max(0.0, COMFORT_F[0] - cold) + 0.8 * max(0.0, hot - COMFORT_F[1])
-                + 0.4 * _max(rows, "precip_pct"))
+                + 0.4 * _max(rows, "precip_pct")
+                + min(RAIN_COST_MAX, RAIN_COST_PER_IN * _amount(rows)))
         found.append((cost, start, end, rows, bad))
-    found.sort(key=lambda f: (f[0], f[1]))
+    return sorted(found, key=lambda f: (f[0], f[1]))
+
+
+def _score(cost) -> int:
+    return max(0, round(100 - cost))
+
+
+def best_windows(fc: Forecast, ride_min: float, first: dt.datetime, last: dt.datetime,
+                 lim: Limits | None = None, top: int = 5, allow_dark: bool = False) -> list:
+    """The best hours to start a ride of `ride_min` between `first` and `last`, best
+    first: [{"start", "end", "score", "precip_in", "reason", "problems"}]. Only good ones,
+    so maybe fewer than `top` or none (`why_none`): starts that score 0 are left out, and
+    unless `allow_dark` those before sunrise or finishing after sunset. So are starts
+    already past, and those the forecast doesn't cover to the finish."""
     out: list = []
-    for cost, start, end, rows, bad in found:
-        if len(out) >= top:
+    for cost, start, end, rows, bad in _scored(fc, ride_min, first, last, lim or Limits(),
+                                               allow_dark):
+        if len(out) >= top or not _score(cost):
             break
+        if "dark" in bad and not allow_dark:
+            continue
         if any(abs((start - w["start"]).total_seconds()) < SAME_SPELL_H * 3600 for w in out):
             continue
-        out.append({"start": start, "end": end, "score": max(0, round(100 - cost)),
+        out.append({"start": start, "end": end, "score": _score(cost),
+                    "precip_in": _amount(rows),
                     "reason": _reason(fc, start, end, rows, bad), "problems": bad})
     return out
+
+
+def why_none(fc: Forecast, ride_min: float, first: dt.datetime, last: dt.datetime,
+             lim: Limits | None = None, allow_dark: bool = False) -> str:
+    """One line on why `best_windows` found nothing."""
+    found = _scored(fc, ride_min, first, last, lim or Limits(), allow_dark)
+    if not found:
+        return "No start in that range is still ahead and covered by the forecast."
+    lit = [f for f in found if allow_dark or "dark" not in f[4]]
+    if not lit:
+        return (f"No {ride_min:.0f} min ride fits in the daylight left in that range "
+                f"(allow_dark includes rides in the dark).")
+    _, start, end, rows, bad = lit[0]
+    return (f"No good start in that range; the least bad is {start:%a %b} {start.day} at "
+            f"{_clock(start)}: {', '.join(bad.values()) or _reason(fc, start, end, rows, bad)}.")
 
 
 def _reason(fc, start, end, rows, bad) -> str:
     """One line: 'dry, feels 41-46 F, 9 mph SW wind (gusts 17), back 2:10 before sunset'."""
     lo, hi = min(_feels(r) for r in rows), max(_feels(r) for r in rows)
-    pct = _max(rows, "precip_pct")
+    pct, amount = _max(rows, "precip_pct"), _amount(rows)
     mid = rows[len(rows) // 2]
     wind = sum(r["wind_mph"] for r in rows) / len(rows)
-    bits = ["dry" if pct < 20 else f"{pct:.0f}% chance of rain",
+    bits = ["dry" if pct < 20 and amount < WET_IN else f"{pct:.0f}% chance of rain"
+            + (f", {amount:.2f} in" if amount >= WET_IN else ""),
             f"feels {lo:.0f} F" if round(lo) == round(hi) else f"feels {lo:.0f} to {hi:.0f} F",
             f"{wind:.0f} mph {compass_label(mid['from_deg'] or 0)} wind "
             f"(gusts {_max(rows, 'gust_mph'):.0f})"]

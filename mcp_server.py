@@ -934,8 +934,9 @@ def get_wind(
     "feels-like, chance and amount of precipitation, wind, gusts and direction from "
     "start_time, plus sunrise / sunset and warnings (gusts, strong wind, cold, rain, "
     "possible ice, finishing after sunset). Pass ride_min to also get `best_starts`: "
-    "ranked start times from start_time to the end of `until` (up to 7 days), each with a "
-    "one-line reason. Use this for 'when should I ride' and 'is it safe outside'; get_wind "
+    "up to 5 good daylight start times from start_time to the end of `until` (up to 7 days), "
+    "each with a score, rain amount (precip_in) and one-line reason; when none is good the list "
+    "is empty and `note` says why. Use this for 'when should I ride' and 'is it safe outside'; get_wind "
     "is the quick wind-only version. Units: F, mph, inches, local time."))
 def get_conditions(
     start_time: Annotated[str, Field(description=START_TIME_DOC)],
@@ -955,7 +956,10 @@ def get_conditions(
     feels_limit_f: Annotated[float, Field(description="Warn when it feels colder than "
                                           "this.")] = 35,
     rain_limit_pct: Annotated[float, Field(gt=0, le=100, description="Warn at this chance "
-                                           "of rain.")] = 50,
+                                           "of rain. 0.05 in or more over the ride "
+                                           "warns at any chance.")] = 50,
+    allow_dark: Annotated[bool, Field(description="Let best_starts include rides that begin "
+                                      "before sunrise or end after sunset.")] = False,
 ) -> dict[str, Any]:
     if start:
         s = find_start(start)
@@ -1000,12 +1004,13 @@ def get_conditions(
            "hourly": [shown(r) for r in rows]}
     if ride_min:
         last = dt.datetime.combine(last_day, dt.time(23, 59))
+        best = cond.best_windows(fc, ride_min, begin, last, lim, allow_dark=allow_dark)
+        if not best:
+            out["note"] = cond.why_none(fc, ride_min, begin, last, lim, allow_dark)
         out["best_starts"] = [
             {"rank": k + 1, "start": f"{w['start']:%Y-%m-%dT%H:%M}", "finish": f"{w['end']:%H:%M}",
-             "score": w["score"], "reason": w["reason"], "warnings": list(w["problems"])}
-            for k, w in enumerate(cond.best_windows(fc, ride_min, begin, last, lim))]
-        if not out["best_starts"]:
-            out["note"] = "No start time left in that range within the forecast."
+             "score": w["score"], "precip_in": w["precip_in"], "reason": w["reason"],
+             "warnings": list(w["problems"])} for k, w in enumerate(best)]
     return out
 
 
