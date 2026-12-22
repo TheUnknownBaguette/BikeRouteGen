@@ -315,11 +315,16 @@ W_ROAD_GRAVEL_QUAD = 1.5
 # stretch ("riding the trail as the destination", esp. an out-and-back) is what gets
 # penalized, while connectors below the free band ride free. Weight stays well below
 # W_BUSY so a trail still beats a busy highway but loses to a quiet road.
+# Road rides also pay for the TOTAL share past PATH_SHARE_FREE_FRAC (owner, 2026-12-22: road
+# options near Mokena came out 26-39% path, all in short runs that rode free). Still under
+# W_POOR / W_FAST / W_BUSY, so a path is never swapped for the same length of busy road.
 # PATH_FREE_FRAC is kept only for display thresholds in the CLI.
 PATH_FREE_FRAC = 0.05
 PATH_RUN_FREE_FRAC = 0.25    # a contiguous path run up to 1/4 of the route = a connector
 W_PATH = 0.6                 # bumped from 0.35: now bites only on long runs, so it can
                              # be stronger without punishing the connector use he likes
+PATH_SHARE_FREE_FRAC = 0.15
+W_PATH_SHARE = 0.8
 
 # Bike-marking bonuses (owner, 2026-10-12), from the background OSM read on every
 # plan. A painted lane only counts on a BUSY road (it makes a main road rideable;
@@ -418,6 +423,8 @@ class RouteWeights:
     service_free_frac: float = SERVICE_FREE_FRAC
     w_path: float = W_PATH
     path_run_free_frac: float = PATH_RUN_FREE_FRAC
+    w_path_share: float = W_PATH_SHARE     # road rides only: total share on paths
+    path_share_free_frac: float = PATH_SHARE_FREE_FRAC
     w_bikelane: float = W_BIKELANE     # painted lane on a busy road
     w_sharrow: float = W_SHARROW
     w_country: float = W_COUNTRY       # 0 without a land-cover map (country_frac 0)
@@ -446,7 +453,7 @@ def as_gravel(rw: RouteWeights) -> RouteWeights:
     road-only fields go to 0, gravel-only fields turn on.
     """
     return replace(rw, w_wind=0.55, road_gravel_lin=0.0, road_gravel_quad=0.0,
-                   gravel_seek=1.2, w_good_gravel=0.3)
+                   gravel_seek=1.2, w_good_gravel=0.3, w_path_share=0.0)
 
 
 # Named grid-farmland base profiles per ride type (the work plan's "first-class
@@ -513,7 +520,10 @@ def weights_for(archetype, ride_type="road") -> RouteWeights:
     """
     base = WEIGHTS_BY_ARCHETYPE.get(archetype or "grid-farmland",
                                     _GRID_FARMLAND_WEIGHTS)
-    return as_gravel(base) if str(ride_type).lower().strip() == "gravel" else base
+    kind = str(ride_type).lower().strip()
+    if kind == "gravel":
+        return as_gravel(base)
+    return replace(base, w_path_share=0.0) if kind == "mixed" else base
 
 
 def loop_geom_for(archetype):
@@ -641,6 +651,7 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
         # Penalize only the LONGEST contiguous path run beyond the connector band,
         # so trails used to link roads ride free but a long path stretch doesn't.
         path_penalty = -max(0.0, c.path_run_frac - w.path_run_free_frac)
+        share_penalty = -max(0.0, c.path_frac - w.path_share_free_frac)
         service_penalty = -max(0.0, c.service_frac - w.service_free_frac)
         c.country_frac = exposure.country_share(c.coords) if exposure is not None else 0.0
         lane_bonus = c.busy_lane_frac                 # 0 unless the OSM read came back
@@ -657,7 +668,8 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
                          + (w.w_dist * dist_penalty) + (w.w_busy * busy_penalty)
                          + (w.w_poor * poor_penalty) + (w.w_fast * fast_penalty)
                          + route_penalty
-                         + (w.w_path * path_penalty) + (w.w_bikelane * lane_bonus)
+                         + (w.w_path * path_penalty) + (w.w_path_share * share_penalty)
+                         + (w.w_bikelane * lane_bonus)
                          + (w.w_service * service_penalty)
                          + (w.w_sharrow * c.sharrow_frac) + (w.w_turn * turn_penalty)
                          + (w.w_tidy * tidy_penalty) + (w.w_country * c.country_frac))

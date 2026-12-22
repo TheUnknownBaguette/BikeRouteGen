@@ -84,6 +84,9 @@ PROFILE_BY_RIDE = {
     "gravel": "cycling-mountain",
     "mixed": "cycling-regular",
 }
+# Tried as well when a road ride's candidates are mostly over the path limit
+# (planner._less_path_candidates); scoring decides whether its roads are worth it.
+LESS_PATH_PROFILE = "cycling-road"
 
 # ORS "surface" extra-info codes, bucketed. This is approximate — OSM surface
 # tagging is incomplete, so treat the paved/unpaved split as a strong hint,
@@ -754,7 +757,7 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
                         n=8, timeout=40,
                         shapes=("loop",), into_wind_bearing=None, zone=None,
                         loop_geom=None, workers=ORS_MAX_WORKERS, club_exits=None,
-                        country_bearing=None):
+                        country_bearing=None, profile=None):
     """Generate `n` candidate routes of ~target_km from (lat, lng).
 
     `shapes` chooses which route forms to produce ("loop", "lollipop", "rectangle",
@@ -780,6 +783,9 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
     anyway, plus one extra lollipop and rectangle (if asked for; ~3 more ORS calls), so
     the good wind-aimed routes all stay in the running.
 
+    `profile` overrides the ride type's ORS profile (LESS_PATH_PROFILE: a few road-ride
+    candidates that stay off paths).
+
     `workers` bounds how many candidate ORS calls run concurrently (each candidate
     is an independent round-trip). The default turns ~12 sequential calls into a few
     batches — the bulk of the per-plan latency — while staying inside the free-tier
@@ -793,7 +799,7 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
         raise ValueError("No OpenRouteService API key. Get a free one and pass --api-key "
                          "or set ORS_API_KEY.")
 
-    profile = PROFILE_BY_RIDE.get(ride_type, "cycling-regular")
+    named, profile = profile, profile or PROFILE_BY_RIDE.get(ride_type, "cycling-regular")
     shapes = [s for s in shapes if s in SHAPES] or ["loop"]
     # The staging shape needs a detected zone; drop it if we have none, and never
     # produce it without one (the caller adds it to `shapes` only when zone is set).
@@ -884,6 +890,9 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
                 for other in futures:
                     other.cancel()                # don't fire the ones not yet started
     out = [c for c in slots if c is not None]
+    if named:
+        for c in out:
+            c.profile = named
     if access_error is not None and not out:
         raise access_error
 

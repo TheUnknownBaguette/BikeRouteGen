@@ -140,6 +140,7 @@ class Candidate:
     time_error: float | None = None  # plan by time: est. time / asked time - 1
     names_known: bool = True    # False: a file with no cue sheet; `road_names` then only
                                 # marks where the corners are (existing.py)
+    profile: str = ""           # the ORS profile it was routed with ("" = the ride type's)
     road_checks: object = None  # surface.RoadChecks: what OSM says about the roads an
                                 # effort could use (workout plans only; None = not read)
     workout_fit: object = None  # workout.WorkoutFit when planned with a workout

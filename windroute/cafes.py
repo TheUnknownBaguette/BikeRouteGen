@@ -241,7 +241,7 @@ def detour(c, stop: Stop, ask: Ask, api_key, ride_type, timeout=20):
     j = next((k for k, km in enumerate(cum) if km >= stop.km + REJOIN_KM), len(cum) - 1)
     if i is None or cum[i] > stop.km + REJOIN_KM or j <= i:
         return None, unvisited(stop)
-    profile = routing.PROFILE_BY_RIDE.get(ride_type, "cycling-regular")
+    profile = c.profile or routing.PROFILE_BY_RIDE.get(ride_type, "cycling-regular")
     a, b = c.coords[i], c.coords[j]
     leg = routing._ors_directions(api_key, profile, [
         [a[1], a[0]], [stop.cafe.lng, stop.cafe.lat], [b[1], b[0]]], timeout,

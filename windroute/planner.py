@@ -88,7 +88,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
                 workout=None, lookup_wait_s=None, open_country=True,
-                duration_min=None, cafe_stop=None, avoid_routes=None) -> PlanResult:
+                duration_min=None, cafe_stop=None, avoid_routes=None,
+                max_path_pct=None) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -137,6 +138,11 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     (`recent.py`), as a tie-break next to the wind. `Candidate.recent_frac` is the share
     repeated.
 
+    `max_path_pct` is the most of the ride to spend on separated paths (default: 15 for a
+    road ride, no limit otherwise). When few candidates keep to it, some more are routed
+    with a road profile. It gives way to traffic: with only busier roads as the way off the
+    path, the path stays and a note says so.
+
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
     each route carries `workout_fit` (placements). No efforts (None or
@@ -167,6 +173,10 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         raise ValueError(f"Rides are limited to {engine.MAX_RIDE_KM:.0f} km "
                          f"({engine.MAX_RIDE_KM / 1.609344:.0f} mi). Shorten the ride.")
     tolerance_km = tolerance * to_km
+    if max_path_pct is not None and not 0 <= max_path_pct <= 100:
+        raise ValueError("max_path_pct must be 0-100.")
+    path_cap = (max_path_pct / 100.0 if max_path_pct is not None
+                else engine.scoring.PATH_SHARE_FREE_FRAC if ride_type == "road" else None)
     speed_mph = (speed * to_km / 1.609344 if speed
                  else engine.DEFAULT_RIDE_SPEED_MPH)
     when = (dt.datetime.now().replace(minute=0, second=0, microsecond=0)
@@ -239,6 +249,9 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
                           w_club_country=club.country_weight)
     if not open_country:
         weights = replace(weights, w_country=0.0)
+    if max_path_pct is not None:
+        weights = replace(weights, w_path_share=engine.scoring.W_PATH_SHARE,
+                          path_share_free_frac=path_cap)
     if club is not None and not own:
         mixed = []                                # club loops alternate with the rest
         for s in shape_list:
@@ -300,11 +313,14 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         shapes=shape_list, into_wind_bearing=aim, zone=zone,
         loop_geom=loop_geom, country_bearing=country,
         club_exits=club.exits_for(club_start) if club is not None and not own else None)
+    again = dict(lat=lat, lng=lng, ride_type=ride_type, api_key=api_key,
+                 into_wind_bearing=aim, zone=zone, loop_geom=loop_geom,
+                 club_exits=(club.exits_for(club_start)
+                             if club is not None and not own else None))
+    if path_cap is not None:
+        cands = cands + _less_path_candidates(cands, path_cap, n_alternatives, target_km,
+                                              shape_list, again)
     if duration_min is not None:
-        again = dict(lat=lat, lng=lng, ride_type=ride_type, api_key=api_key,
-                     into_wind_bearing=aim, zone=zone, loop_geom=loop_geom,
-                     club_exits=(club.exits_for(club_start)
-                                 if club is not None and not own else None))
         cands = cands + _retime_candidates(cands, wind, speed_mph, duration_min, target_km,
                                            again)
     if club is not None:
@@ -444,6 +460,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         sw.lap("effort_roads")
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
         pool = _on_time(ranked, n_alternatives)
+        if path_cap is not None:
+            pool = _under_path_cap(pool, path_cap, max_path_pct is not None, n_alternatives)
         if cafe_job is not None:
             pool = _with_cafe(pool, cafe_job, cafe_ask, n_alternatives, notes, arrive,
                               efforts=True)
@@ -454,6 +472,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
         sw.lap("workout")
     else:
         pool = _on_time(ranked, n_alternatives)
+        if path_cap is not None:
+            pool = _under_path_cap(pool, path_cap, max_path_pct is not None, n_alternatives)
         if cafe_job is not None:
             pool = _with_cafe(pool, cafe_job, cafe_ask, n_alternatives, notes, arrive)
         options = engine.select_route_options(pool, wind, ride_type, target_km,
@@ -462,17 +482,19 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     if cafe_ask is not None:
         def remake(c, size):
             """A route like `c`, `size` times as long, with the road data the others have."""
+            profile = c.profile
             if c.waypoints:
                 home = c.waypoints[0]
                 pts = [tuple(h + size * (x - h) for h, x in zip(home, p))
                        for p in c.waypoints]
                 c = engine.routing._candidate_from_waypoints(
-                    api_key, engine.PROFILE_BY_RIDE.get(ride_type, "cycling-regular"), pts,
-                    c.shape, 20)
+                    api_key, profile or engine.PROFILE_BY_RIDE.get(
+                        ride_type, "cycling-regular"), pts, c.shape, 20)
+                c.profile = profile
             elif c.shape in engine.SHAPES:
                 c = engine.generate_candidates(
                     target_km=min(target_km * size, engine.MAX_RIDE_KM), n=1,
-                    shapes=(c.shape,), **again)[0]
+                    shapes=(c.shape,), profile=profile or None, **again)[0]
             else:                                        # a club's own route: one size
                 raise ValueError("fixed length")
             if fast_src is not None and fast_src.covers(c.coords):
@@ -492,6 +514,10 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     moved = duration_min is not None and _on_time_first(options, ranked, wind, speed_mph)
     if options and (moved or cafe_ask is not None):
         engine.scoring.relabel_options(options, wind, ride_type, target_km, duration_min)
+    if path_cap is not None and options:
+        note = _path_note(options[0].candidate, ranked, path_cap)
+        if note:
+            notes.append(note)
     if duration_min is not None and options:
         if not any(_is_on_time(o.candidate) for o in options):
             notes.append(f"time: no route came within {TIME_TOLERANCE * 100:.0f}% of "
@@ -589,21 +615,83 @@ def _retime_candidates(cands, wind, speed_mph, duration_min, target_km, gen) -> 
     if sum(abs(r - 1.0) <= TIME_TOLERANCE for _, r in ratios) >= TIME_ENOUGH:
         return []
     first: dict = {}
-    for shape, r in ratios:
-        first.setdefault(shape, r)
-    off = [(s, r) for s, r in first.items()
+    low: dict = {}                               # the ones made to stay off paths
+    for c, (shape, r) in zip(cands, ratios):
+        (low if c.profile else first).setdefault(shape, (r, c.profile))
+    off = [(s, r, p) for group in (low, first) for s, (r, p) in group.items()
            if abs(r - 1.0) > TIME_TOLERANCE and s in engine.SHAPES and r > 0]
 
-    def again(shape, ratio):
+    def again(shape, ratio, profile):
         km = min(target_km / max(0.5, min(2.0, ratio)), engine.MAX_RIDE_KM)
-        return engine.generate_candidates(target_km=km, n=1, shapes=(shape,), **gen)
+        extra = {"profile": profile} if profile else {}
+        return engine.generate_candidates(target_km=km, n=1, shapes=(shape,), **gen, **extra)
     out = []
-    for shape, ratio in off[:TIME_RETRIES]:
+    for shape, ratio, profile in off[:TIME_RETRIES]:
         try:
-            out += again(shape, ratio)
+            out += again(shape, ratio, profile)
         except (RuntimeError, ValueError):       # rate limit / no route: keep what we have
             break
     return out
+
+
+LESS_PATH_TRIES = 4            # extra candidates when the usual ones ride paths too much
+PATH_MORE_TRAFFIC = 0.05       # leaving the path may cost this much more busy road ...
+PATH_OK_TRAFFIC = 0.10         # ... or any amount up to this share of the ride
+
+
+def _less_path_candidates(cands, cap, n_alternatives, target_km, shapes, gen) -> list:
+    """A few more candidates routed to stay off paths, when too few keep under `cap`."""
+    low = sum(c.path_frac <= cap for c in cands)
+    if low > n_alternatives or low == len(cands):
+        return []
+    try:
+        return engine.generate_candidates(
+            target_km=target_km, n=LESS_PATH_TRIES, shapes=[s for s in shapes
+                                                            if s != "club loop"] or shapes,
+            profile=engine.routing.LESS_PATH_PROFILE, **gen)
+    except (RuntimeError, ValueError):           # rate limit: plan with what we have
+        return []
+
+
+def _too_busy(c, than) -> bool:
+    """`c` rides clearly more busy road than `than`: no trade for less path."""
+    return c.traffic_frac > max(PATH_OK_TRAFFIC, than.traffic_frac + PATH_MORE_TRAFFIC)
+
+
+def _under_path_cap(pool, cap, asked, n_alternatives) -> list:
+    """The routes to pick options from with those under the path limit first (only those
+    when there are enough). One that's clearly busier, off the asked time, that loses the
+    workout, or (unless the rider set the limit) with a clearly worse wind line doesn't
+    count: then the path stays."""
+    if not pool or pool[0].path_frac <= cap:
+        return pool
+    top = pool[0]
+    ok = [c for c in pool if c.path_frac <= cap and not _too_busy(c, top)
+          and (_is_on_time(c) or not _is_on_time(top))
+          and (workout_mod.fits(c) or not workout_mod.fits(top))
+          and (asked or top.wind_score - c.wind_score <= engine.scoring.ROADS_MAX_WIND_LOSS)]
+    if len(ok) > n_alternatives:
+        return ok
+    kept = {id(c) for c in ok}
+    return ok + [c for c in pool if id(c) not in kept]
+
+
+def _path_note(top, ranked, cap) -> str:
+    """Why the top pick rides more path than the limit ("" when it doesn't)."""
+    if top.path_frac <= cap:
+        return ""
+    said = f"paths: the top pick is {top.path_frac * 100:.0f}% on paths"
+    low = [c for c in ranked if c.path_frac <= cap]
+    if not low:
+        least = min(c.path_frac for c in ranked)
+        return (f"{said}; no route found from here keeps under {cap * 100:.0f}% "
+                f"(the least was {least * 100:.0f}%)")
+    if all(_too_busy(c, top) for c in low):
+        c = min(low, key=lambda c: c.traffic_frac)
+        return (f"{said}; kept, because the ways around them use busier roads "
+                f"({c.traffic_frac * 100:.0f}% busy against {top.traffic_frac * 100:.0f}%)")
+    return (f"{said}; the routes with under {cap * 100:.0f}% did worse on what was asked "
+            f"for (wind, time, workout or cafe)")
 
 
 def _rank_by_time(ranked, wind, speed_mph, duration_min) -> list:

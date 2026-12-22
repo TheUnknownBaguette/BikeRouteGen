@@ -144,7 +144,8 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
         speed=inputs["pace"], api_key=webapp._ors_key(None), n_alternatives=2,
         duration_min=inputs["duration_min"], cafe_stop=inputs["cafe_stop"],
         workout=inputs["workout"], lookup_wait_s=LOOKUP_WAIT_S,
-        avoid_routes=[p["route"]["coords"] for p in past])
+        avoid_routes=[p["route"]["coords"] for p in past],
+        max_path_pct=inputs["max_path_pct"])
     if inputs["avoid_recent"]:
         n = len(past)
         result.notes.append(
@@ -322,6 +323,7 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         "busy_road_pct": round(opt_card["hwy_pct"]),
         "gravel_pct": round(opt_card["gravel_pct"]),
         "bike_lane_pct": round(opt_card["lane_pct"]),
+        "path_pct": round(c.path_frac * 100),
         "turns": opt_card["turns"],
     }
     if result.duration_min:
@@ -346,7 +348,7 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
     if unit == "km":
         d.pop("distance_mi")
     if "traffic" in result.unknown:            # not measured is null, never 0
-        d["busy_road_pct"] = d["bike_lane_pct"] = None
+        d["busy_road_pct"] = d["bike_lane_pct"] = d["path_pct"] = None
     if "surface" in result.unknown:
         d["gravel_pct"] = None
     if "climb" in result.unknown:
@@ -518,6 +520,10 @@ def plan_route(
     avoid_recent: Annotated[int | None, Field(ge=1, le=10, description="Prefer roads not on "
         "the last N routes sent to Ride with GPS (wind still comes first). Each option then "
         "has recent_roads_pct.")] = None,
+    max_path_pct: Annotated[float | None, Field(ge=0, le=100, description="Most of the ride "
+        "to spend on separated bike paths, in percent (default: about 15 for road rides, no "
+        "limit for gravel / mixed). Paths are kept, with a note, when the only way around "
+        "them is busier roads. Each option has path_pct.")] = None,
 ) -> dict[str, Any]:
     saved = find_start(start)
     if saved is not None:
@@ -549,7 +555,7 @@ def plan_route(
               "shapes": shapes or ["loop", "lollipop", "rectangle"],
               "ride_area": ride_area or direction or None, "tolerance": tolerance,
               "pace": pace, "workout": wk, "rwgps": {},
-              "avoid_recent": avoid_recent,
+              "avoid_recent": avoid_recent, "max_path_pct": max_path_pct,
               "cafe_stop": cafe_stop.model_dump() if cafe_stop is not None else None}
     return _submit(_run_plan, inputs)
 
