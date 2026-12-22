@@ -825,6 +825,15 @@ def _option_axes(have_lane: bool, target_km: float):
     return axes
 
 
+# Leftover option slots: how much score being completely different roads is worth.
+# Without the score in it, the slot went to the oddest route: in a straight south wind
+# (2026-12-22, Mokena) the last-ranked of 10 (0.73), a loop with a quarter of the ride
+# across the wind and a headwind finish, was shown over the 1.02 runner-up.
+VARIETY_WEIGHT = 0.2
+# "Closer to your distance" is a small perk: not worth a route this far below the pick.
+DISTANCE_MAX_GAP = 0.2
+
+
 def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
                          n_alternatives: int = 2,
                          max_overlap: float = 0.6, min_dist_km: float = 3.0):
@@ -838,8 +847,7 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
     closer distance - and is a different RIDE (a different shape, a couple miles
     longer/shorter, or mostly different roads; NOT a different direction - same
     good country is fine). Axes with no real standout are skipped; any leftover
-    slots fall back to "most different roads remaining" so you still get options
-    on a thin field. Pure: reads candidate fields, never refetches. Returns a list
+    slots go to the best-scoring routes left, leaning toward different roads. Pure: reads candidate fields, never refetches. Returns a list
     of `RouteOption`, the recommendation first.
     """
     if not ranked:
@@ -865,6 +873,8 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
                 continue                        # not a real win on this axis
             if key == "country" and c.traffic_frac > COUNTRY_PICK_TRAFFIC:
                 continue                        # out of town on a highway
+            if key == "distance" and primary.total_score - c.total_score > DISTANCE_MAX_GAP:
+                continue                        # a mile closer, but a much worse ride
             if not _options_distinct(primary, c, max_overlap, min_dist_km):
                 continue                        # too similar to the recommendation
             if any(not _options_distinct(o, c, max_overlap, min_dist_km) for o in chosen):
@@ -877,16 +887,17 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
             options.append(RouteOption(best, "alternative", headline,
                                        _option_reasons(best, wind, ride_type, lead=key)))
 
-    # Fill any remaining slots with the most DIFFERENT leftover routes (variety
-    # for its own sake), so the rider still gets choices even when nothing clearly
-    # beats the pick on a benefit axis. "Most different" = different roads/shape/
-    # length from the nearest already-chosen route, not a different direction.
+    # Fill any remaining slots with good leftover routes that ride differently, so the
+    # rider still gets choices when nothing clearly beats the pick on a benefit axis.
+    # The score leads; being different (roads/shape/length from the nearest route
+    # already chosen, not direction) keeps near-clones of the pick out.
     # Exhaust the clean pool first; only dip into the tangled reserve if we still
     # can't fill the slots.
     while len(chosen) < n_alternatives and (pool or reserve):
         src = pool if pool else reserve
         ref = [primary] + chosen
-        cand = max(src, key=lambda c: min(_route_difference(c, r) for r in ref))
+        cand = max(src, key=lambda c: c.total_score + VARIETY_WEIGHT * min(
+            _route_difference(c, r) for r in ref))
         src.remove(cand)
         chosen.append(cand)
         # Name the headline after what actually sets it apart from the pick.
