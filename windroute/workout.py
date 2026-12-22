@@ -23,9 +23,10 @@ Workout input (JSON-friendly)::
 """
 from __future__ import annotations
 
+import itertools
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .cues import make_cues, shown
 from .geometry import _bearing, _haversine_km, _polyline_km
@@ -141,6 +142,7 @@ class Profile:
     cues: list                # the route's cue sheet (make_cues on the ORIGINAL coords)
     speed_mph: float
     wind_known: bool
+    windows: dict = field(default_factory=dict)   # `_windows` answers already worked out
 
 
 def _sharp(cue) -> bool:
@@ -299,6 +301,13 @@ def _windows(p: Profile, e: Effort, warm_h: float, last_km: float):
     A window starts at a profile point, runs until it has taken `duration_min` at the
     effort's speed, has no sharp turn strictly inside, starts after the warm-up and
     ends by `last_km`. `quality` scores the match to `e.prefer` (-1..1)."""
+    key = (e.duration_min, e.mid_pct, e.prefer, warm_h, last_km)
+    if key not in p.windows:
+        p.windows[key] = _find_windows(p, e, warm_h, last_km)
+    return p.windows[key]
+
+
+def _find_windows(p: Profile, e: Effort, warm_h: float, last_km: float):
     te = _effort_clock(p, effort_speed_mph(p.speed_mph, e.mid_pct))
     dur = e.duration_min / 60.0
     n = len(p.pts)
@@ -491,6 +500,127 @@ def apply_workout(ranked, wind: Wind, workout: Workout, speed_mph: float):
                                          c.total_score), reverse=True)
 
 
+# --------------------------------------------------------------------------- #
+# When nothing fits: the nearest workouts that do
+# --------------------------------------------------------------------------- #
+MIN_SPLIT_MIN = 4.0           # efforts aren't split shorter than this
+SHORTEN_STEPS = (0.95, 0.9, 0.85, 0.8, 0.75)
+MAX_RELAX_TRIES = 64          # combinations of efforts tried with "any" (6 efforts = all)
+
+
+def workout_dict(w: Workout) -> dict:
+    """The JSON shape `parse_workout` reads (what a tool sends back to be resent)."""
+    out = {"efforts": [], "warmup_min": w.warmup_min, "min_gap_min": w.min_gap_min}
+    for e in w.efforts:
+        d = {"label": e.label, "duration_min": e.duration_min,
+             "target_pct_ftp": [e.lo_pct, e.hi_pct], "prefer": e.prefer}
+        if e.cadence_rpm:
+            d["cadence_rpm"] = e.cadence_rpm
+        out["efforts"].append(d)
+    if w.ftp_w:
+        out["ftp_w"] = w.ftp_w
+    return out
+
+
+def _half(x: float) -> float:
+    return round(x * 2) / 2.0
+
+
+def _sets(efforts) -> str:
+    """'2 x 12 min' or '20 + 10 + 10 min'."""
+    durs = [f"{e.duration_min:g}" for e in efforts]
+    return (f"{len(durs)} x {durs[0]} min" if len(set(durs)) == 1
+            else " + ".join(durs) + " min")
+
+
+def _relaxed(w: Workout):
+    """[[(change, workout)]]: 'anywhere straight' for as few efforts as possible, grouped
+    by how many change."""
+    fussy = [k for k, e in enumerate(w.efforts) if e.prefer != "any"]
+    left = MAX_RELAX_TRIES
+    for size in range(1, len(fussy) + 1):
+        group = []
+        for ks in itertools.islice(itertools.combinations(fussy, size), max(left, 0)):
+            names = " and ".join(w.efforts[k].label for k in ks)
+            was = {w.efforts[k].prefer for k in ks}
+            word = f" instead of {_PREFER_WORD[was.pop()]}" if len(was) == 1 else ""
+            group.append((f"{names} can be on any straight stretch{word}",
+                          replace(w, efforts=[replace(e, prefer="any") if k in ks else e
+                                              for k, e in enumerate(w.efforts)])))
+        left -= len(group)
+        if group:
+            yield group
+
+
+def _part(label: str, j: int) -> str:
+    """'SS 2' -> 'SS 2a', 'Long' -> 'Long a'."""
+    return f"{label}{'' if label[-1:].isdigit() else ' '}{'abcde'[j]}"
+
+
+def _split(w: Workout):
+    """More, shorter efforts with (nearly) the same work time."""
+    n, first = len(w.efforts), w.efforts[0]
+    same = all(replace(e, label="") == replace(first, label="") for e in w.efforts)
+    total = sum(e.duration_min for e in w.efforts)
+    counts = [1] * n
+    for extra in range(1, 5):
+        if same:
+            m = n + extra
+            d = _half(total / m)
+            base = re.sub(r"\s*\d+$", "", first.label).strip() or "Effort"
+            new = [replace(first, label=f"{base} {k + 1}", duration_min=d) for k in range(m)]
+        else:
+            k = max(range(n), key=lambda i: w.efforts[i].duration_min / counts[i])
+            counts[k] += 1
+            new = [e if c == 1 else replace(e, label=_part(e.label, j),
+                                            duration_min=_half(e.duration_min / c))
+                   for e, c in zip(w.efforts, counts) for j in range(c)]
+        if min(e.duration_min for e in new) < MIN_SPLIT_MIN:
+            return
+        if abs(sum(e.duration_min for e in new) - total) <= 0.05 * total:
+            yield [(f"{_sets(new)} instead of {_sets(w.efforts)}", replace(w, efforts=new))]
+
+
+def _shortened(w: Workout):
+    for f in SHORTEN_STEPS:
+        new = [replace(e, duration_min=max(_half(e.duration_min * f), 0.75 * e.duration_min))
+               for e in w.efforts]
+        if [e.duration_min for e in new] != [e.duration_min for e in w.efforts]:
+            yield [(f"{_sets(new)} instead of {_sets(w.efforts)}", replace(w, efforts=new))]
+
+
+def closest_fits(cands, wind: Wind, workout: Workout, speed_mph: float) -> list:
+    """Up to 3 changed workouts that DO fit one of these routes (no routing): the fewest
+    efforts relaxed to "any", then the same work in more, shorter efforts, then shorter
+    efforts (25% at most). Every one has actually been placed on `candidate`. Suggestions
+    only: [{"kind", "change", "workout" (resendable dict), "candidate", "fit"}]."""
+    if not workout or not workout.efforts:
+        return []
+    profiles = []
+    for c in cands:
+        try:
+            profiles.append((c, route_profile(c, wind, speed_mph)))
+        except Exception:                        # a malformed route: skip it
+            continue
+    out = []
+    for kind, groups in (("prefer", _relaxed(workout)), ("split", _split(workout)),
+                         ("shorten", _shortened(workout))):
+        for group in groups:                     # the smallest change first
+            hits = []
+            for change, w in group:
+                for c, p in profiles:
+                    fit = fit_workout(c, wind, w, speed_mph, p)
+                    if fit.fits:
+                        hits.append(((not fit.weak, c.total_score + W_EFFORT * fit.quality),
+                                     change, w, c, fit))
+            if hits:
+                _, change, w, c, fit = max(hits, key=lambda h: h[0])
+                out.append({"kind": kind, "change": change, "workout": workout_dict(w),
+                            "candidate": c, "fit": fit})
+                break
+    return out
+
+
 def fits(c: Candidate) -> bool:
     f = getattr(c, "workout_fit", None)
     return f is None or f.fits
@@ -554,7 +684,7 @@ def step_label(label: str, limit: int = 20) -> str:
     words = [w for w in clean_name(label, 60).split()]
     out = []
     for w in words:
-        if out and re.fullmatch(r"\d+(\.\d+)?", w):
+        if out and re.fullmatch(r"\d+(\.\d+)?[a-e]?", w):
             out[-1] += "-" + w
         else:
             out.append(w)

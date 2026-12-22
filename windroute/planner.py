@@ -47,6 +47,8 @@ class PlanResult:
     timings: dict = field(default_factory=dict)  # stage -> seconds, in pipeline order + "total"
     workout: "workout_mod.Workout | None" = None  # the parsed workout (None = none given)
     speed_mph: float = engine.DEFAULT_RIDE_SPEED_MPH  # the still-air pace planned at
+    closest_fits: list = field(default_factory=list)   # workout.closest_fits, when no
+                                       # route fits every effort: changes that would
     unknown: frozenset = frozenset()   # what couldn't be read off an existing route:
                                        # "traffic" | "surface" | "climb" (`fit_route`)
     reverse: dict | None = None        # `fit_route`: how riding it the other way compares
@@ -384,10 +386,14 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                                  speed_mph=speed_mph)
         sw.lap("refine")
 
+    closest = []
     if workout is not None and workout.efforts:
         ranked = workout_mod.apply_workout(ranked, wind, workout, speed_mph)
         options = _workout_options(ranked, wind, ride_type, target_km, n_alternatives,
                                    notes)
+        if not any(c.workout_fit.fits for c in ranked):
+            closest = workout_mod.closest_fits(ranked, wind, workout, speed_mph)
+        sw.lap("workout")
     else:
         options = engine.select_route_options(ranked, wind, ride_type, target_km,
                                               n_alternatives=n_alternatives)
@@ -397,7 +403,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                       ranked=ranked, options=options, notes=notes, surface_mode=mode,
                       region=region, data_confidence=data_confidence,
                       ors_calls=engine.ors_call_total() - ors_start,
-                      timings={**sw.result()}, workout=workout, speed_mph=speed_mph)
+                      timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
+                      closest_fits=closest)
 
 
 def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=None,
@@ -447,11 +454,13 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
         wind = _with_exposure(wind, exposure_job, notes)
         sw.lap("exposure")
     engine.evaluate(routes, wind, ride_type, km, km, speed_mph=speed_mph)
+    closest = []
     if workout is not None and workout.efforts:
         workout_mod.apply_workout(routes, wind, workout, speed_mph)
         if not given.workout_fit.fits:
             notes.append(f"workout: this route doesn't fit every effort "
                          f"({given.workout_fit.note})")
+            closest = workout_mod.closest_fits([given], wind, workout, speed_mph)
     given.name = given.name or given.label
     options = [engine.RouteOption(given, "recommended", "As planned",
                                   engine.scoring._option_reasons(given, wind, ride_type),
@@ -465,7 +474,7 @@ def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=
     return PlanResult(location_label=location_label or "the route's start", when=when,
                       wind=wind, zone=None, ranked=routes, options=options, notes=notes,
                       timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
-                      unknown=frozenset(unknown),
+                      closest_fits=closest, unknown=frozenset(unknown),
                       reverse=_compare_reverse(given, back, why, wind, workout))
 
 

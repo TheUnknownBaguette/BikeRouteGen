@@ -333,3 +333,60 @@ def test_course_point_names_keep_the_effort_number():
     assert workout._short_label("Threshold 1") == "Thres1"
     assert workout._short_label("Threshold 2") == "Thres2"
     assert workout._short_label("Tempo 1") == "Tempo1"
+
+
+# --------------------------------------------------------------------------- #
+# Closest fits
+# --------------------------------------------------------------------------- #
+def test_closest_fit_relaxes_only_the_effort_that_needs_it():
+    # one 12 min headwind stretch (north), then the same road home with a tailwind: the
+    # "Home Mokena, 2 x 12 headwind" case. It fits once Tempo 2 may go anywhere.
+    c = _out_back(13.0)
+    wk = workout.parse_workout(TEMPO_2X12)
+    assert not workout.fit_workout(c, NORTH_WIND, wk, 17.0).fits
+    out = workout.closest_fits([_zigzag_loop(), c], NORTH_WIND, wk, 17.0)
+    first = out[0]
+    assert first["kind"] == "prefer" and first["candidate"] is c
+    assert first["change"] == "Tempo 2 can be on any straight stretch instead of headwind"
+    assert [e["prefer"] for e in first["workout"]["efforts"]] == ["headwind", "any"]
+    assert [e.prefer for e in wk.efforts] == ["headwind", "headwind"]      # not applied
+    for s in out:                                       # every suggestion really fits
+        again = workout.parse_workout(s["workout"])
+        assert workout.fit_workout(s["candidate"], NORTH_WIND, again, 17.0).fits, s["change"]
+
+
+def test_closest_fit_splits_and_shortens():
+    any2 = {**TEMPO_2X12, "min_gap_min": 2, "warmup_min": 5,
+            "efforts": [dict(e, prefer="any") for e in TEMPO_2X12["efforts"]]}
+    box = _zigzag_loop(side_km=4.5, legs=12)            # 4.5 km sides: too short for 12 min
+    wk = workout.parse_workout(any2)
+    assert not workout.fit_workout(box, NORTH_WIND, wk, 17.0).fits
+    out = {s["kind"]: s for s in workout.closest_fits([box], NORTH_WIND, wk, 17.0)}
+    assert set(out) == {"split", "shorten"}
+    assert out["split"]["change"] == "3 x 8 min instead of 2 x 12 min"
+    assert [e["label"] for e in out["split"]["workout"]["efforts"]] == [
+        "Tempo 1", "Tempo 2", "Tempo 3"]
+    short = out["shorten"]["workout"]["efforts"]
+    assert all(9 <= e["duration_min"] < 12 for e in short)
+
+
+def test_closest_fit_splits_uneven_efforts_at_the_longest():
+    wk = workout.parse_workout({"efforts": [
+        {"label": "Long", "duration_min": 20, "target_pct_ftp": [80, 85]},
+        {"label": "Short", "duration_min": 8, "target_pct_ftp": [90, 95]}]})
+    change, w = next(workout._split(wk))[0]
+    assert [(e.label, e.duration_min) for e in w.efforts] == [
+        ("Long a", 10), ("Long b", 10), ("Short", 8)]
+    assert change == "10 + 10 + 8 min instead of 20 + 8 min"
+
+
+def test_planner_offers_closest_fits_only_when_nothing_fits(monkeypatch):
+    _stub_planner(monkeypatch)
+    assert _plan(workout=TEMPO_2X12).closest_fits == []
+    assert _plan().closest_fits == []
+    long3 = {**TEMPO_2X12, "efforts": [dict(TEMPO_2X12["efforts"][0], label=f"T {k}",
+                                            duration_min=25) for k in (1, 2, 3)]}
+    res = _plan(workout=long3)
+    assert not any(c.workout_fit.fits for c in res.ranked)
+    assert res.closest_fits and res.closest_fits[0]["candidate"] in res.ranked
+    assert res.workout.efforts[0].duration_min == 25

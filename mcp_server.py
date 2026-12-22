@@ -261,6 +261,26 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
     return d
 
 
+def _closest(result, order) -> list:
+    """`PlanResult.closest_fits` for the tool answer: the change, the whole workout to
+    resend, and the route it was placed on."""
+    out = []
+    for s in result.closest_fits:
+        c = s["candidate"]
+        i = next((k for k, o in enumerate(order[:len(result.options)]) if o is c), None)
+        out.append({
+            "kind": s["kind"], "change": s["change"], "workout": s["workout"],
+            "fits_route": {"option": i, "name": c.name or c.label,
+                           "distance_mi": round(c.distance_km / 1.609344, 1)},
+            "workout_fit": s["fit"].strength,
+            "efforts": [f"{p.label}: {p.direction} on {p.road or 'unnamed road'}, "
+                        f"mi {p.start_km / 1.609344:.1f}-{p.end_km / 1.609344:.1f}, "
+                        f"{abs(p.headwind_mph):.0f} mph "
+                        f"{'headwind' if p.headwind_mph >= 0 else 'tailwind'}"
+                        for p in s["fit"].placements]})
+    return out
+
+
 def _summary(plan_id: str, job: dict) -> dict:
     out = job["future"].result()
     result, view, inputs = out["result"], out["view"], job["inputs"]
@@ -279,6 +299,8 @@ def _summary(plan_id: str, job: dict) -> dict:
         hours = max(1, math.ceil(top.ride_hours or 2.0))
         warnings = windmod.wind_warnings(windmod.hourly_forecast(lat, lng, result.when, hours))
     extra = {"reverse": result.reverse} if result.reverse is not None else {}
+    if result.closest_fits:
+        extra["closest_fits"] = _closest(result, view["order"])
     return {
         "plan_id": plan_id, "status": "done",
         "start": result.location_label, "when": view["when_str"],
@@ -356,7 +378,10 @@ mcp = MCPServer(
     "alternative: distance, elevation, est. time, wind summary (headwind/tailwind share), "
     "road notes, effort placements (when a workout is given), an Intervals.icu workout "
     "text with distance steps that add up to the route, and a share link to view it on a "
-    "map. If the answer has status 'running', call get_plan(plan_id) in ~10-15 s."))
+    "map. When no route fits every effort, `closest_fits` lists up to 3 changed workouts "
+    "that would fit: nothing was changed, so ask the rider which they want, then resend "
+    "with that `workout` (fits_route.option null = on a route not among the options). "
+    "If the answer has status 'running', call get_plan(plan_id) in ~10-15 s."))
 def plan_route(
     start: Annotated[str, Field(description="Saved start name (see list_saved_starts), "
                                             "an address, or 'lat,lng'.")],

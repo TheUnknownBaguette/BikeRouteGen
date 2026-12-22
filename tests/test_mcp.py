@@ -231,3 +231,19 @@ def test_short_link_redirects_to_the_share_page(tmp_path, monkeypatch):
     old = tmp_path / f"{sid}.txt"
     os.utime(old, (0, 0))                                   # expired
     assert client.get(f"/s/{sid}").status_code == 404
+
+
+def test_a_workout_that_fits_nowhere_comes_back_with_resendable_changes(monkeypatch, tmp_path):
+    _stub_planner(monkeypatch)
+    monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
+    long3 = {**TEMPO_2X12, "efforts": [dict(TEMPO_2X12["efforts"][0], label=f"T {k}",
+                                            duration_min=25) for k in (1, 2, 3)]}
+    args = {"start": "CBC", "distance": 36, "start_time": "2026-12-19T09:00"}
+    _, r = _run([INIT, _call("plan_route", {**args, "workout": long3})])
+    plan = _result(r)
+    assert not any(o["workout_fits"] for o in plan["options"])
+    pick = plan["closest_fits"][0]
+    assert pick["change"] and pick["fits_route"]["name"] and pick["efforts"]
+    _, r = _run([INIT, _call("plan_route", {**args, "workout": pick["workout"]})])
+    again = _result(r)
+    assert again["options"][0]["workout_fits"] and "closest_fits" not in again
