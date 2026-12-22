@@ -39,6 +39,9 @@ def osm(monkeypatch, tmp_path):
     _stub_planner(monkeypatch)
     state = {"down": 1, "traffic": 0, "stops": 0}
 
+    def down():
+        raise RuntimeError("not in memory")
+
     def read(name, value):
         def go(*a, **k):
             state[name] += 1
@@ -47,6 +50,8 @@ def osm(monkeypatch, tmp_path):
             return value() if callable(value) else value
         return go
     monkeypatch.setattr(surface, "fast_roads_near", read("traffic", Speeds()))
+    monkeypatch.setattr(surface, "fast_roads_for", lambda lines, deadline_s=60:
+                        surface.cached_fast_roads() if deadline_s else down())
     monkeypatch.setattr(surface, "cached_fast_roads", read("traffic", Speeds()))
     monkeypatch.setattr(surface, "hazards_for", read("stops", lambda: _stops(8.0)))
     monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
@@ -101,6 +106,10 @@ def test_giving_up_says_unknown_and_promises_nothing(osm):
     late = _wait(first["plan_id"], "loading")
     assert late["road_checks"]["speed_limits"] == "failed"
     assert "cached" not in json.dumps(late["road_checks"]) and "next plan" not in str(late)
+    said = [n for n in late["notes"] if n.startswith("traffic:")]
+    assert len(said) == 1 and "couldn't be loaded" in said[0]            # agrees with failed
+    said = [n for n in first["notes"] if n.startswith("traffic:")]
+    assert len(said) == 1 and "still loading" in said[0]                 # and with loading
 
 
 def test_everything_in_time_needs_no_message(osm):

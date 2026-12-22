@@ -147,6 +147,7 @@ class Candidate:
     workout_fit: object = None  # workout.WorkoutFit when planned with a workout
     recent_frac: float | None = None  # share on roads of recent rides (`avoid_routes`)
     cafe: object = None         # cafes.Stop when the plan asked for a cafe stop
+    path_why: str = ""          # why it's shown though it rides more path than the limit
     cafe_why: str = ""          # ... and why there is none
 
     @property

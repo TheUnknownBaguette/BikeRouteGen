@@ -6,6 +6,7 @@ No network: surface._post_overpass (one mirror request) is stubbed.
 import threading
 import time
 
+import pytest
 import requests
 
 from windroute import planner, surface
@@ -130,7 +131,7 @@ def test_a_second_lookup_joins_the_one_already_running():
     finally:
         surface.FastRoads.build_bbox = saved
         surface.clear_fast_cache()
-    assert len(calls) == 1 and len(out) == 2 and out[0] is out[1]
+    assert len(out) == 2 and len(calls) == max(len(o.tiles) for o in out)   # each tile once
 
 
 def test_prefetch_endpoint_starts_the_lookup():
@@ -267,3 +268,89 @@ def test_the_log_tells_an_outage_from_a_bug(caplog):
             restore()
         text = " ".join(r.getMessage() for r in caplog.records)
         assert word in text and ({"OUTAGE", "BUG"} - {word}).pop() not in text
+
+
+OOM = {"elements": [], "remark": 'runtime error: Query ran out of memory in "query" at line 1. '
+                                 "It would need at least 32 MB of RAM to continue."}
+
+
+class _Answer:
+    def __init__(self, data):
+        self.data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.data
+
+
+def _box(query):
+    import re
+    return tuple(float(v) for v in re.search(r"\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\);",
+                                             query).groups())
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """One mirror that answers `answer(box)`; the boxes asked, in order."""
+    asked, state = [], {"answer": lambda box: {"elements": []}}
+
+    def post(url, data=None, timeout=None, headers=None):
+        assert url == A, "a sick mirror was asked"
+        asked.append(_box(data["data"]))
+        got = state["answer"](asked[-1])
+        if isinstance(got, Exception):
+            raise got
+        return _Answer(got)
+    monkeypatch.setattr(surface.requests, "post", post)
+    monkeypatch.setattr(surface, "OVERPASS_MIRRORS", (A,))
+    monkeypatch.setattr(surface, "RETRY_PAUSE_S", 0)
+    surface._mirror_failed.clear()
+    surface.clear_fast_cache()
+    yield asked, state
+    surface._mirror_failed.clear()
+    surface.clear_fast_cache()
+
+
+def test_too_big_for_one_query_isnt_the_mirrors_fault(server, monkeypatch):
+    asked, state = server
+    monkeypatch.setattr(surface, "OVERPASS_MIRRORS", (A, B))        # B would fail the test
+    state["answer"] = lambda box: OOM
+    with pytest.raises(surface.OverpassTooBig):
+        surface.overpass_json("way(41.0,-88.0,41.2,-87.8);", 5, deadline_s=20)
+    assert len(asked) == 1 and surface._mirror_order() == [A, B]
+
+
+def test_a_dense_area_is_read_in_quarters(server):
+    asked, state = server
+    road = {"tags": {"highway": "primary", "ref": "US 30", "maxspeed": "55 mph"},
+            "geometry": [{"lat": 41.41, "lon": -87.79}, {"lat": 41.59, "lon": -87.61}]}
+    state["answer"] = lambda b: OOM if b[2] - b[0] > 0.15 else {"elements": [road]}
+    src = surface.cached_fast_roads(41.45, -87.75, 41.55, -87.65)
+    assert len(asked) == 5                                           # the tile, then quarters
+    assert src.way_count == 1 and src.kind((41.5, -87.7), "US 30").fast
+
+
+def test_a_retry_only_asks_for_the_tiles_that_failed(server):
+    asked, state = server
+    bad = (41.4, -87.8)
+    state["answer"] = lambda b: (requests.Timeout("slow") if b[:2] == bad
+                                 else {"elements": []})
+    with pytest.raises(RuntimeError, match="1 of 6 map tiles not read; Timeout"):
+        surface.cached_fast_roads(41.25, -87.95, 41.55, -87.45, deadline_s=5)
+    # a route that stays out of the missing tile can be checked already
+    assert surface.fast_roads_for([[(41.3, -87.9), (41.3, -87.5)]], deadline_s=0)
+    asked.clear()
+    state["answer"] = lambda b: {"elements": []}
+    line = [(41.3, -87.9), (41.45, -87.7)]
+    assert surface.cached_fast_roads(41.25, -87.95, 41.55, -87.45).covers(line)
+    assert [b[:2] for b in asked] == [bad]
+
+
+def test_an_outage_stops_after_a_few_tiles(server):
+    asked, state = server
+    state["answer"] = lambda b: requests.Timeout("slow")
+    with pytest.raises(RuntimeError, match="map tiles not read"):
+        surface.cached_fast_roads(41.0, -88.0, 41.9, -87.1, deadline_s=5)
+    assert len({b[:2] for b in asked}) <= 4                          # of 25

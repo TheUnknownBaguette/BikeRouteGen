@@ -365,8 +365,10 @@ ROADS_MAX_WIND_LOSS = 0.5   # an option offered for its roads (country, quieter,
 # (left/right, not "continue"), beyond a free band of ~1 turn per mile (the owner's
 # own Oct 11 ride: 0.67/mi; generated routes ran 0.8-2.8/mi, 2-4/mi near home).
 # 0.1 per extra turn/mi: a 2.7/mi route loses ~0.17, a 1.5/mi one ~0.05.
-TURN_FREE_PER_KM = 0.62     # 1 turn per mile
-W_TURN = 0.16               # per extra turn per km (= 0.1 per turn per mile)
+# Raised a little on 2026-12-22 (a 49-turn, 33 mi pick over a 26-turn one): 1.5/mi now
+# costs ~0.09. Still below what wind, busy roads and paths can cost.
+TURN_FREE_PER_KM = 0.5      # 0.8 turns per mile
+W_TURN = 0.2                # per extra turn per km (= 0.12 per turn per mile)
 
 # Tidiness penalty. A snapped waypoint can make a loop cross itself (visible tangles
 # / knots; the old ORS round_trip shape did it often). Penalize self-intersections per km beyond

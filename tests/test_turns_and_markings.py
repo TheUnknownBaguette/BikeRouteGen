@@ -92,3 +92,16 @@ def test_marking_bonus_is_a_nudge():
     evaluate([plain, marked], CALM, "road", 10.0)
     gain = marked.total_score - plain.total_score
     assert 0.0 < gain <= 0.05
+
+
+def test_turns_cost_a_little_and_less_than_wind_busy_roads_or_paths():
+    from windroute import scoring
+    w = scoring.weights_for(None, "road")
+
+    def cost(turns, km):
+        return w.w_turn * max(0.0, turns / km - w.turn_free_per_km)
+    many, few = cost(49, 53.3), cost(26, 57.3)             # the second live test's options
+    assert few == 0 and 0.05 < many < 0.1
+    # 13 points of path or of busy road, or half the wind score, cost more
+    assert many < min(w.w_path_share, w.w_busy, w.w_fast, w.w_poor) * 0.13
+    assert many < 0.5 * w.w_wind

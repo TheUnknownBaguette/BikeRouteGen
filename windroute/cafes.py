@@ -25,6 +25,9 @@ OFF_LINE_COST = 3.0           # 1 km off the line counts like 3 km from the mile
 NEAR_LINE_KM = 0.3            # further off than this costs FAR_COST on top
 FAR_COST = 3.0
 UNKNOWN_COST = 3.0            # ... and so do hours that aren't mapped or can't be read
+PLAIN_COST = 6.0              # ... and a cafe nothing says is a coffee shop or bakery
+COFFEE_WORDS = ("coffee", "espresso", "bakery", "bakehouse", "roaster", "donut", "doughnut",
+                "pastry", "patisserie", "bagel")
 MIN_OPEN_MIN = 30             # a stop needs this long before closing time
 BEST_PART = (0.45, 0.75)      # with no mile asked for: this far round is ideal ...
 OK_PART = (0.30, 0.85)        # ... and outside this isn't a stop on the way at all
@@ -41,6 +44,7 @@ class Cafe:
     lat: float
     lng: float
     hours: str = ""           # OSM opening_hours, "" = not mapped
+    coffee: bool = False      # a coffee shop or bakery by its tags or name (`is_coffee`)
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,16 @@ def parse_ask(spec) -> Ask | None:
                None if near is None else float(near) * 1.609344)
 
 
+def is_coffee(tags: dict) -> bool:
+    """A coffee shop or bakery. "amenity=cafe" alone also covers lunch counters and
+    meal-prep shops, so it takes a shop / cuisine tag or the name to say so."""
+    kinds = {tags.get("shop") or ""} | {
+        k.strip() for k in (tags.get("cuisine") or "").lower().split(";")}
+    name = (tags.get("name") or "").lower()
+    return bool(kinds & {"coffee", "coffee_shop", "bakery", "pastry", "cake", "donut",
+                         "bagel"}) or any(w in name for w in COFFEE_WORDS)
+
+
 def cafes_near(lat, lng, reach_km, deadline_s=12) -> list:
     """Named cafes in the box `reach_km` around a point: one Overpass read, cached."""
     dla = reach_km / 111.0
@@ -93,7 +107,7 @@ def cafes_near(lat, lng, reach_km, deadline_s=12) -> list:
         hit = _cache.get(box)
         if hit and time.time() - hit[0] < CACHE_S:
             return hit[1]
-    key = "cafes:" + ",".join(f"{v:.1f}" for v in box)
+    key = "cafes2:" + ",".join(f"{v:.1f}" for v in box)
     kept = store.get(key)
     if isinstance(kept, list):
         out = [Cafe(*row) for row in kept]
@@ -102,17 +116,17 @@ def cafes_near(lat, lng, reach_km, deadline_s=12) -> list:
         return out
     bb = "({:.1f},{:.1f},{:.1f},{:.1f})".format(*box)
     query = (f'[out:json][timeout:15];(nwr["amenity"="cafe"]["name"]{bb};'
-             f'nwr["shop"="coffee"]["name"]{bb};);out tags center;')
+             f'nwr["shop"~"^(coffee|bakery)$"]["name"]{bb};);out tags center;')
     found = {}
     for el in surface.overpass_json(query, 15, deadline_s=deadline_s, hedge_s=4):
         at = el if "lat" in el else el.get("center") or {}
         tags = el.get("tags", {})
         if "lat" in at and tags.get("name"):
             c = Cafe(tags["name"].strip()[:80], at["lat"], at["lon"],
-                     (tags.get("opening_hours") or "").strip()[:200])
+                     (tags.get("opening_hours") or "").strip()[:200], is_coffee(tags))
             found[(c.name, round(c.lat, 3), round(c.lng, 3))] = c   # a node inside its building
     out = list(found.values())
-    store.put_later({key: [[c.name, c.lat, c.lng, c.hours] for c in out]}, CACHE_S)
+    store.put_later({key: [[c.name, c.lat, c.lng, c.hours, c.coffee] for c in out]}, CACHE_S)
     with _lock:
         _cache[box] = (time.time(), out)
         while len(_cache) > 32:
@@ -191,7 +205,8 @@ def stops(c, cafes, ask: Ask, arrive=None) -> tuple:
                 misplaced.append((off, km, cafe))
                 continue
             cost = (max(ideal[0] - km, km - ideal[1], 0.0) + OFF_LINE_COST * off
-                    + (FAR_COST if off > NEAR_LINE_KM else 0.0))
+                    + (FAR_COST if off > NEAR_LINE_KM else 0.0)
+                    + (0.0 if cafe.coffee else PLAIN_COST))
             if arrive is not None:
                 at = arrive(km + off * VISIT_WINDING)
                 end = hours.closes(cafe.hours, at)

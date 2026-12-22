@@ -82,11 +82,12 @@ def test_speed_limits_and_numbered_roads(fake, monkeypatch):
     _forget()
     # a smaller box inside the stored one is enough
     again = surface.cached_fast_roads(s + .02, w - .01, s + .05, w + .01)
-    assert len(calls) == 1 and again.bbox == pytest.approx(first.bbox)
+    n = len(calls)                                # one per 0.2 degree tile
+    assert n == len(first.tiles) and again.tiles <= first.tiles
     assert again.kind(_at(2), "Race St") == first.kind(_at(2), "Race St")
     assert again.kind(_at(2), "Race St").fast and not again.kind(_at(2), "Oak St").fast
     surface.cached_fast_roads(s + 1, w, s + 1.1, w + .02)                 # elsewhere
-    assert len(calls) == 2
+    assert len(calls) > n
 
 
 def test_cafes(fake, monkeypatch):
@@ -126,8 +127,11 @@ def test_unreadable_stored_values_fall_back_to_osm(fake, monkeypatch):
     for k in fake.data:
         fake.data[k] = store._pack({t: [int(time.time()), [], [[1]]]
                                     for t in store._unpack(fake.data[k])})
-    store.put("fast:index", [["fast:x", "nonsense", 1]])
+    n = len(calls)
+    store.put_many({surface._fast_key((i, j)): "nonsense" for i in range(198, 202)
+                    for j in range(-443, -439)})
     _forget()
     surface.hazards_for([RUN])
-    surface.cached_fast_roads(40.0, -88.3, 40.1, -88.2)
-    assert len(calls) == 3
+    assert len(calls) == n + 1
+    src = surface.cached_fast_roads(40.0, -88.3, 40.1, -88.2)
+    assert len(calls) == n + 1 + len(src.tiles)

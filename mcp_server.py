@@ -38,7 +38,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 import webapp
 from windroute import conditions as cond
-from windroute import cues, engine, existing, hours, planner, render, rwgps, store
+from windroute import cafes, cues, engine, existing, hours, planner, render, rwgps, store
 from windroute import wind as windmod
 from windroute import workout as workoutmod
 
@@ -154,6 +154,7 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
     webapp.app.logger.info("mcp plan ok: %d ORS calls (process total %d); %s",
                            result.ors_calls, engine.ors_call_total(), result.timing_line())
     inputs["distance"] = round(result.distance, 1)
+    result.notes[:] = planner.say_lookups(result.notes, {k: "loading" for k in result.missing})
     return {"result": result, "view": _view(plan_id, result, inputs)}
 
 
@@ -182,6 +183,7 @@ def _run_fit(plan_id: str, inputs: dict) -> dict:
                                ride_type=inputs["ride_type"],
                                lookup_wait_s=LOOKUP_WAIT_S, surface_known=surf)
     inputs["distance"] = round(c.distance_km / 1.609344, 1)
+    result.notes[:] = planner.say_lookups(result.notes, {k: "loading" for k in result.missing})
     return {"result": result, "view": _view(plan_id, result, inputs)}
 
 
@@ -313,6 +315,8 @@ def _finish_checks(plan_id: str, job: dict):
         with job["lock"]:
             planner.apply_late(out["result"], got, job["inputs"]["ride_type"])
             job["late"].update({k: "loaded_late" for k in got}, **{k: "failed" for k in failed})
+            notes = out["result"].notes
+            notes[:] = planner.say_lookups(notes, {k: "failed" for k in failed})
             out["view"] = _view(plan_id, out["result"], job["inputs"])
             old = job.pop("record", None)
             if old is not None:
@@ -349,10 +353,12 @@ def _stored(plan_id: str) -> dict | None:
     if "loading" in checks.values():            # the server restarted while still trying
         states = {k: "failed" if v == "loading" else v for k, v in checks.items()}
         rec["summary"]["road_checks"] = {**states, "message": CHECKS_FAILED}
+        rec["summary"]["notes"] = planner.say_lookups(
+            rec["summary"].get("notes") or [], {k: "failed" for k in planner.STATE_NOTES})
     return rec
 
 
-def _cafe_dict(stop, when) -> dict | None:
+def _cafe_dict(stop, when, route_km, ask) -> dict | None:
     if stop is None:
         return None
     out = {"name": stop.cafe.name, "distance_mi": round(stop.km / 1.609344, 1),
@@ -372,6 +378,10 @@ def _cafe_dict(stop, when) -> dict | None:
         said.append("the route does NOT go there: detour_if_visited_mi is the extra "
                     "distance there and back" + ("" if stop.visit_measured
                                                  else " (estimated)"))
+    part = stop.km / max(route_km, 0.1)
+    if part > cafes.BEST_PART[1] and not ask.get("near_mi"):
+        said.append(f"late in the ride ({part * 100:.0f}% of the way round): nothing better "
+                    f"is on or near this route")
     end = hours.closes(stop.cafe.hours, when + dt.timedelta(hours=stop.hours_in))
     if end is None:
         said.append("opening hours aren't known: check before you go")
@@ -404,6 +414,9 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         "path_pct": round(c.path_frac * 100),
         "turns": opt_card["turns"],
     }
+    if result.path_cap is not None and round(c.path_frac * 100) > round(result.path_cap * 100):
+        d["over_path_limit"] = True
+        d["path_note"] = c.path_why
     if result.duration_min:
         d["est_min"] = round(c.ride_hours * 60)
         d["time_error_min"] = round(c.ride_hours * 60 - result.duration_min)
@@ -411,7 +424,7 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
     if c.recent_frac is not None:
         d["recent_roads_pct"] = round(c.recent_frac * 100)
     if inputs.get("cafe_stop"):
-        d["cafe"] = _cafe_dict(c.cafe, result.when)
+        d["cafe"] = _cafe_dict(c.cafe, result.when, c.distance_km, inputs["cafe_stop"])
         if c.cafe is None:
             d["cafe_note"] = c.cafe_why or "none is mapped on or near this route"
     if wk is not None and wk.efforts:
@@ -604,7 +617,8 @@ def plan_route(
     max_path_pct: Annotated[float | None, Field(ge=0, le=100, description="Most of the ride "
         "to spend on separated bike paths, in percent (default: about 15 for road rides, no "
         "limit for gravel / mixed). Paths are kept, with a note, when the only way around "
-        "them is busier roads. Each option has path_pct.")] = None,
+        "them is busier roads. Options over it are left out, so there may be fewer; one "
+        "that's kept anyway has over_path_limit and path_note (why).")] = None,
 ) -> dict[str, Any]:
     saved = find_start(start)
     if saved is not None:

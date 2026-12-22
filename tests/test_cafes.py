@@ -362,11 +362,11 @@ def test_the_tool_says_whether_the_route_goes_there():
     import mcp_server
     when = SUNDAY_1PM
     cafe = _at_km(30, "Miele")
-    left = mcp_server._cafe_dict(cafes.Stop(cafe, 30, 1.407, hours_in=1, visit_km=4.0), when)
+    left = mcp_server._cafe_dict(cafes.Stop(cafe, 30, 1.407, hours_in=1, visit_km=4.0), when, 55, {})
     assert not left["included_in_route"] and left["detour_if_visited_mi"] == 2.5
     assert "does NOT go there" in left["note"] and "hours aren't known" in left["note"]
     went = mcp_server._cafe_dict(cafes.Stop(
-        _at_km(30, "Miele", "Mo-Su 07:00-15:00"), 30, .02, 1.6, 1, rerouted=True), when)
+        _at_km(30, "Miele", "Mo-Su 07:00-15:00"), 30, .02, 1.6, 1, rerouted=True), when, 55, {})
     assert went["included_in_route"] and went["closes_at"] == "15:00"
     assert went["detour_added_mi"] == 1.0 and "detour_if_visited_mi" not in went
 
@@ -396,3 +396,31 @@ def test_no_suitable_cafe_is_null_with_the_reason(monkeypatch, tmp_path):
 def test_opening_hours(text, when, closes):
     got = opening.closes(text, dt.datetime.fromisoformat(when))
     assert (f"{got:%H:%M}" if got else got) == closes
+
+
+def test_coffee_shops_and_bakeries_come_before_other_cafes():
+    assert not cafes.is_coffee({"amenity": "cafe", "name": "Clean Eatz"})
+    for tags in ({"amenity": "cafe", "cuisine": "coffee_shop;sandwich", "name": "Krema"},
+                 {"shop": "bakery", "name": "Mel's"}, {"shop": "coffee", "name": "Beans"},
+                 {"amenity": "cafe", "name": "Gost Coffee Roasters"}):
+        assert cafes.is_coffee(tags)
+    c = _out_back(20.0)
+    meals = _cafe(at=_destination(*START, 0.0, 16.0), name="Clean Eatz")     # 60% round
+    coffee = cafes.Cafe("Krema", *_destination(*START, 0.0, 17.5), "", True)
+    stop = cafes.best_stop(c, [meals, coffee], _ask())
+    assert stop.cafe.name == "Krema"
+    assert cafes.best_stop(c, [meals], _ask()).cafe.name == "Clean Eatz"      # better than none
+
+
+def _cafe_note(*a):
+    import mcp_server
+    return mcp_server._cafe_dict(*a)
+
+
+def test_a_late_stop_is_kept_but_says_so():
+    when = dt.datetime(2026, 12, 27, 13)
+    stop = cafes.Stop(_cafe(name="Gost Coffee Roasters"), 47.0, 0.0)
+    said = _cafe_note(stop, when, 57.3, {})
+    assert "late in the ride (82% of the way round)" in said["note"]
+    assert "late" not in _cafe_note(stop, when, 57.3, {"near_mi": 29})["note"]
+    assert "late" not in _cafe_note(stop, when, 80.0, {})["note"]

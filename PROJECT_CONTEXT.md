@@ -434,8 +434,8 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   road CLASS (Bradley Ave's painted-lane stretch, a secondary, is 5/10 like IL 47; John St
   and every side street are 8) and charges nothing for a turn, so ties go to a hair-shorter
   maze. ORS's road-bike profile gave 4 turns but via Springfield Ave (US 45/150). Fixes, in
-  scoring only (we can't reweight public ORS): **turn penalty** `W_TURN=0.16` per left/right
-  cue per km beyond `TURN_FREE_PER_KM=0.62` (1/mi; the owner rode 0.67/mi, generated routes
+  scoring only (we can't reweight public ORS): **turn penalty** `W_TURN=0.2` (0.16 until Dec 22) per left/right
+  cue per km beyond `TURN_FREE_PER_KM=0.5` (0.8/mi; the owner rode 0.67/mi, generated routes
   0.8-2.8/mi, 2-4/mi near home) - counted with `cues.make_cues` in `evaluate`
   (`Candidate.turns`). **Bike markings** from the same background Overpass read
   (`surface.bike_markings`, `RoadKind`): a painted lane counts ONLY on a busy road (OSM main
@@ -606,7 +606,10 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   free). When too few candidates keep under it, 3 more are routed with `cycling-road`
   (`_less_path_candidates`; no extra calls elsewhere). `max_path_pct` sets the limit. The
   weight stays under the busy-road ones and `_too_busy` keeps the path when the way round
-  is busier; the note says why.
+  is busier; the note says why. The limit holds for every option, not just the pick
+  (`_under_path_cap`, `_keep_path_limit`): fewer options rather than ones over it. Without
+  `max_path_pct`, alternatives may go 15 points over; those carry `over_path_limit` and
+  `path_note`.
 - **Bike lanes** (on-road `cycleway=*` tags — invisible to ORS, OSM-only): measured as
   `bikelane_frac` ("Lane %" column, lanes option; only under `--surface-source osm|both`).
   The SCORED bonus is now the Oct 2026 markings rule (painted lane on a busy road
@@ -966,13 +969,20 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     connector puts it in the plan (`apply_late`; `road_checks` = loaded / loading /
     loaded_late / failed). Routes, order and effort places never change after the answer.
     On Render the saved starts' areas are preloaded at startup (`preload_starts`).
+  - **Speed limits are read in 0.2 degree tiles** (`surface._fast_from_tiles`, Dec 22). The
+    whole-area query declares 32 MB (more gets refused on busy days) and dense areas such as
+    Mokena need more: "Query ran out of memory" every time. That answer was also counted
+    against the one healthy mirror, so retries went to the dead ones first. Now: two tiles
+    at a time, each cached and stored; retries ask only for missing tiles the routes pass
+    through; a tile that's too big is read in quarters; `OverpassTooBig` never marks a
+    mirror sick; two failures with nothing read ends the try.
   - **Overpass logs:** "OUTAGE" = no mirror answered; "BUG in the query" = HTTP 400.
     The test suite now refuses real network connections (`conftest.py`).
   - **Store (`windroute/store.py`):** Upstash Redis (owner's pick), REST over `requests`,
     on only with `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`. Nothing in it raises;
     after a failure it's left alone for 60 s and everything works as without it. JSON only,
     never pickle. Writes happen in the background. Keys (`brg1:`): `plan:` and `link:` 7 days;
-    `svc:` / `haz:` tile blocks, `fast:` road boxes (+ `fast:index`) 14 days; `cafes:` 7 days;
+    `svc:` / `haz:` tile blocks, `fast2:` speed-limit tiles 14 days; `cafes2:` 7 days;
     `route:<rwgps id>` + the `routes` list (newest 200, 2 years). Upstash deletes a free
     database after ~30 idle days, so `check_in` writes one key a day while the app runs.
     `/s/` ids can be guessed at, so store lookups there share one site-wide rate limit.

@@ -75,6 +75,16 @@ class OverpassIncomplete(ValueError):
     missing, so this is a failure, not an empty result: never cache it."""
 
 
+class OverpassTooBig(OverpassIncomplete):
+    """The query needs more memory than it declares (`maxsize`). That's our query, not a
+    sick server: every mirror would say the same, so ask for a smaller area instead."""
+
+
+def _incomplete(text):
+    text = str(text).strip()[:200]
+    return (OverpassTooBig if "out of memory" in text.lower() else OverpassIncomplete)(text)
+
+
 def _mirror_order(url=None):
     """Mirrors to try: `url` first if given, then the rest; recently failed last."""
     urls = [url] + [m for m in OVERPASS_MIRRORS if m != url] if url else list(OVERPASS_MIRRORS)
@@ -110,12 +120,12 @@ def _post_overpass(url, query, wait):
     try:
         data = resp.json()
     except ValueError:
-        raise OverpassIncomplete(f"not JSON: {_error_page_text(resp.text)}") from None
+        raise _incomplete(f"not JSON: {_error_page_text(resp.text)}") from None
     if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
         raise OverpassIncomplete("answer has no elements list")
     remark = str(data.get("remark") or "")
     if "runtime error" in remark.lower():
-        raise OverpassIncomplete(remark.strip()[:200])
+        raise _incomplete(remark)
     return data["elements"]
 
 
@@ -141,6 +151,8 @@ def overpass_json(query, timeout=90, url=None, deadline_s=None, hedge_s=None):
     try:
         return _overpass_round(_mirror_order(url), query, timeout, deadline_s,
                                hedge_s, start)
+    except OverpassTooBig:
+        raise                             # the same query can't do better elsewhere
     except (requests.RequestException, ValueError, RuntimeError) as exc:
         if _refused_as_bad(exc):
             log.error("Overpass rejected our query (HTTP 400): this is a BUG in the "
@@ -200,6 +212,9 @@ def _overpass_round(urls, query, timeout, deadline_s, hedge_s, start):
             u = pending.pop(fut)
             try:
                 elements = fut.result()
+            except OverpassTooBig:
+                _mark_mirror(u, ok=True)  # it's up and answering
+                raise
             except (requests.RequestException, ValueError) as exc:
                 _mark_mirror(u, ok=False)
                 _log_failure(u, f"{type(exc).__name__}: {exc}")
@@ -810,8 +825,9 @@ class FastRoads:
         self.cell_deg = cell_deg
         self._grid: dict = {}
         self.way_count = 0
-        self.bbox = None                      # (s, w, n, e) this index covers
-        self._ways: list = []                 # what `add_way` was given, for the store
+        self.bbox = None                      # (s, w, n, e) this index covers, or ...
+        self.tiles = None                     # ... the FAST_TILE_DEG tiles it was made from
+        self._ways: list = []                 # what `add_way` was given, for the tile cache
 
     def _cell(self, lat, lng):
         return (int(lat // self.cell_deg), int(lng // self.cell_deg))
@@ -823,6 +839,8 @@ class FastRoads:
         return self.build_bbox(*_bbox(pts), timeout=timeout, deadline_s=deadline_s)
 
     def covers(self, coords) -> bool:
+        if self.tiles is not None:
+            return _fast_tiles_on([coords]) <= self.tiles
         if self.bbox is None:
             return False
         s, w, n, e = self.bbox
@@ -864,21 +882,6 @@ class FastRoads:
                 self._grid.setdefault(cell, []).append((a, b, keys, info))
         self._ways.append((geom, keys, info))
         self.way_count += 1
-
-    def to_dict(self) -> dict:
-        """Plain data for the store."""
-        return {"bbox": list(self.bbox), "ways": [
-            [[[round(la, 6), round(lo, 6)] for la, lo in geom], sorted(keys), list(info)]
-            for geom, keys, info in self._ways]}
-
-    @classmethod
-    def from_dict(cls, d) -> "FastRoads":
-        out = cls()
-        out.bbox = tuple(d["bbox"])
-        for geom, keys, info in d["ways"]:
-            out.add_way([tuple(p) for p in geom], set(keys), RoadKind(*info))
-        out._ways = []                        # already stored
-        return out
 
     def kind(self, p, name) -> RoadKind:
         """What the road under the stretch at point p (ORS road name `name`) is:
@@ -1071,6 +1074,17 @@ def _store_tiles(kind, rows: dict):
     store.later(merge)
 
 
+def _in_halves(fetch, tiles, deadline_s):
+    """`fetch(tiles, deadline_s)`, in halves when that's too much for one query."""
+    try:
+        return fetch(tiles, deadline_s)
+    except OverpassTooBig:
+        if len(tiles) < 2:
+            raise
+    for part in (tiles[:len(tiles) // 2], tiles[len(tiles) // 2:]):
+        _in_halves(fetch, part, deadline_s)
+
+
 def _fetch_service_tiles(tiles, deadline_s):
     """One Overpass read for these tiles; stores each tile's ways in the cache."""
     hw = "|".join(SERVICE_HIGHWAYS)
@@ -1143,7 +1157,7 @@ def service_roads_for(cands, deadline_s=20) -> ServiceRoads:
     stored = _load_service_tiles(missing)
     missing = [t for t in missing if t not in stored]
     for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
-        _fetch_service_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
+        _in_halves(_fetch_service_tiles, missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
     with _service_lock:
         ids = set().union(*(_service_tiles[t][1] for t in tiles if t in _service_tiles))
         ways = [_service_ways[w] for w in ids if w in _service_ways]
@@ -1303,7 +1317,7 @@ def hazards_for(runs, deadline_s=15) -> Hazards:
     stored = _load_hazard_tiles(missing)
     missing = [t for t in missing if t not in stored]
     for k in range(0, len(missing), SERVICE_TILES_PER_QUERY):
-        _fetch_hazard_tiles(missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
+        _in_halves(_fetch_hazard_tiles, missing[k:k + SERVICE_TILES_PER_QUERY], deadline_s)
     with _hazard_lock:
         return Hazards({t: _hazard_tiles[t][1:] for t in tiles if t in _hazard_tiles})
 
@@ -1316,98 +1330,191 @@ class RoadChecks:
     paved: bool = False               # the whole route is known to be paved
 
 
-# Speed limits barely change, so one area's index is reused for a day by every plan
-# that fits inside it (replans, edits, other riders nearby). Areas are snapped out
-# to a grid so slightly different starts share an entry.
+# Speed limits are read and kept in tiles, one small query each. Until 2026-12-22 a plan's
+# whole area was one query: around Mokena that needed more than the 32 MB it declares
+# (FAST_MAXSIZE), so it could never load there, and one failure lost everything. Now a try
+# only asks for the tiles still missing, and a tile that's too big is read in quarters.
+FAST_TILE_DEG = 0.2
+FAST_TILE_DEADLINE_S = 20
+FAST_SPLITS = 2                               # quarters of quarters at most
+FAST_GIVE_UP = 2                              # this many failures and nothing read: an outage
 FAST_CACHE_TTL_S = 24 * 3600
+FAST_TILE_MAX = 300
 FAST_CACHE_MAX = 16
-FAST_SNAP_DEG = 0.05
-_fast_cache: list = []                        # [(stored_at, FastRoads)], newest last
-_fast_inflight: list = []                     # [(box, Future)] lookups running now
+STORED_MAP_S = 14 * 24 * 3600                 # road data changes slowly
+_fast_tiles: dict = {}                        # tile -> (read at, [(geom, keys, RoadKind)])
+_fast_cache: list = []                        # [(made at, FastRoads)], newest last
+_fast_inflight: dict = {}                     # tile -> Future of a read running now
 _fast_lock = threading.Lock()
+# two at a time: what overpass-api.de allows one address
+_fast_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
 
 def clear_fast_cache():
     with _fast_lock:
+        _fast_tiles.clear()
         _fast_cache.clear()
         _fast_inflight.clear()
 
 
-def _covers(box, s, w, n, e):
-    bs, bw, bn, be = box
-    return bs <= s and bw <= w and bn >= n and be >= e
+def _fast_tiles_on(coords_lists) -> set:
+    """The tiles these lines pass through."""
+    out = set()
+    for coords in coords_lists:
+        if len(coords) == 1:
+            out |= _cells_along(coords[0], coords[0], FAST_TILE_DEG)
+        for a, b in zip(coords, coords[1:]):
+            out |= _cells_along(a, b, FAST_TILE_DEG)
+    return out
 
 
-# Road data changes slowly: a stored read is good for two weeks. Boxes differ from plan to
-# plan, so a short index says which stored box covers the one wanted.
-STORED_MAP_S = 14 * 24 * 3600
-FAST_INDEX_MAX = 30
-
-
-def _stored_fast_roads(s, w, n, e):
-    """A stored FastRoads covering this box, or None."""
+def _split_fast_ways(s, w, n, e, end, splits=FAST_SPLITS) -> list:
+    """The ways in a box, read in quarters when that's too much for one query."""
     try:
-        for key, box, at in store.get("fast:index") or []:
-            if time.time() - at < STORED_MAP_S and _covers(box, s, w, n, e):
-                found = store.get(key)
-                if found:
-                    return FastRoads.from_dict(found)
-    except (ValueError, TypeError, KeyError, IndexError):
-        log.warning("a stored road index couldn't be read; reading it again")
-    return None
+        left = max(2.0, end - time.monotonic())
+        return FastRoads().build_bbox(s, w, n, e, deadline_s=left)._ways
+    except OverpassTooBig:
+        if splits <= 0:
+            raise
+    log.info("speed limits: %.2f deg box is too big for one query; reading quarters", n - s)
+    mid_la, mid_lo = round((s + n) / 2, 4), round((w + e) / 2, 4)
+    return [way for box in ((s, w, mid_la, mid_lo), (s, mid_lo, mid_la, e),
+                            (mid_la, w, n, mid_lo), (mid_la, mid_lo, n, e))
+            for way in _split_fast_ways(*box, end, splits - 1)]
 
 
-def _store_fast_roads(src):
-    if not store.enabled():
-        src._ways = []
-        return
-    key = "fast:" + ",".join(f"{v:.2f}" for v in src.bbox)
-    rows = [r for r in store.get("fast:index") or [] if r[0] != key]
-    rows = [[key, list(src.bbox), int(time.time())]] + rows
-    store.put_later({key: src.to_dict(), "fast:index": rows[:FAST_INDEX_MAX]}, STORED_MAP_S)
-    src._ways = []
+def _fast_key(t):
+    return f"fast2:{t[0]},{t[1]}"
 
 
-def cached_fast_roads(s, w, n, e, deadline_s=30) -> FastRoads:
-    """A FastRoads index covering the box, from the cache or one Overpass read.
+def _read_fast_tile(t):
+    """One tile from Overpass, into the cache and the store."""
+    d = FAST_TILE_DEG
+    s, w, n, e = (round(v * d, 4) for v in (t[0], t[1], t[0] + 1, t[1] + 1))
+    ways = _split_fast_ways(s, w, n, e, time.monotonic() + FAST_TILE_DEADLINE_S)
+    _keep_fast_tiles({t: ways})
+    store.put_later({_fast_key(t): [int(time.time()), [
+        [[[round(la, 6), round(lo, 6)] for la, lo in geom], sorted(keys), list(info)]
+        for geom, keys, info in ways]]}, STORED_MAP_S)
 
-    If a lookup covering the box is already running (the plan form's prefetch, or
-    another plan nearby) this waits for it instead of sending the same query again.
-    """
+
+def _keep_fast_tiles(found: dict):
     now = time.monotonic()
-    snap = FAST_SNAP_DEG
-    box = (math.floor(s / snap) * snap, math.floor(w / snap) * snap,
-           math.ceil(n / snap) * snap, math.ceil(e / snap) * snap)
+    with _fast_lock:
+        for t, ways in found.items():
+            _fast_tiles.pop(t, None)
+            _fast_tiles[t] = (now, ways)
+        while len(_fast_tiles) > FAST_TILE_MAX:
+            del _fast_tiles[next(iter(_fast_tiles))]
+
+
+def _load_fast_tiles(tiles):
+    """Put the stored ones of these tiles in the cache."""
+    rows = store.get_many([_fast_key(t) for t in tiles]) if tiles else {}
+    for t in tiles:
+        try:
+            at, ways = rows[_fast_key(t)]
+            if time.time() - at < STORED_MAP_S:
+                _keep_fast_tiles({t: [([tuple(p) for p in geom], set(keys), RoadKind(*info))
+                                      for geom, keys, info in ways]})
+        except (KeyError, ValueError, TypeError, IndexError):
+            continue                          # not stored, or unreadable: read it again
+
+
+def _missing_fast_tiles(tiles) -> list:
+    now = time.monotonic()
+    with _fast_lock:
+        return sorted(t for t in tiles if t not in _fast_tiles
+                      or now - _fast_tiles[t][0] > FAST_CACHE_TTL_S)
+
+
+def _submit_fast_tile(t):
+    """(the running read of a tile, or a new one; whether it's new)"""
+    with _fast_lock:
+        fut = _fast_inflight.get(t)
+        if fut is not None and not fut.cancelled():
+            return fut, False
+        fut = _fast_inflight[t] = _fast_pool.submit(_read_fast_tile, t)
+
+    def gone(f):
+        with _fast_lock:
+            if _fast_inflight.get(t) is f:
+                del _fast_inflight[t]
+    fut.add_done_callback(gone)
+    return fut, True
+
+
+def _fast_from_tiles(tiles, deadline_s) -> FastRoads:
+    """A FastRoads index of these tiles, reading those that aren't cached. Tiles that were
+    read stay cached when others fail, so the next try only asks for the rest.
+    `deadline_s` 0: only what's in memory."""
+    tiles = frozenset(tiles)
+    now = time.monotonic()
     with _fast_lock:
         _fast_cache[:] = [(t, src) for t, src in _fast_cache if now - t < FAST_CACHE_TTL_S]
-        for t, src in reversed(_fast_cache):
-            if _covers(src.bbox, s, w, n, e):
+        for _, src in reversed(_fast_cache):
+            if tiles <= src.tiles:
                 return src
-        running = next((f for b, f in _fast_inflight if _covers(b, s, w, n, e)), None)
-        if running is None:
-            mine = concurrent.futures.Future()
-            _fast_inflight.append((box, mine))
-    if running is not None:
-        return running.result(timeout=deadline_s)
-    try:
-        src = _stored_fast_roads(s, w, n, e)
-        if src is None:
-            src = FastRoads().build_bbox(*box, deadline_s=deadline_s)
-            _store_fast_roads(src)
-    except BaseException as exc:
-        mine.set_exception(exc)
-        raise
-    finally:
-        with _fast_lock:
-            _fast_inflight[:] = [(b, f) for b, f in _fast_inflight if f is not mine]
+    missing = _missing_fast_tiles(tiles)
+    if missing and deadline_s > 0:
+        _load_fast_tiles(missing)
+        missing = _missing_fast_tiles(missing)
+        jobs = {}
+        for t in missing:
+            fut, new = _submit_fast_tile(t)
+            jobs[fut] = new
+        left, last, failed, read = set(jobs), None, 0, 0
+        while left and not (failed >= FAST_GIVE_UP and not read):
+            done, left = concurrent.futures.wait(
+                left, timeout=max(0.0, now + deadline_s - time.monotonic()),
+                return_when=concurrent.futures.FIRST_COMPLETED)
+            if not done:
+                last = last or requests.Timeout("Overpass didn't answer before the deadline")
+                break
+            for fut in done:
+                exc = None if fut.cancelled() else fut.exception()
+                if exc is None and not fut.cancelled():
+                    read += 1
+                else:
+                    failed, last = failed + 1, exc or last
+        for fut in left:
+            if jobs[fut]:
+                fut.cancel()                  # not started yet: leave it for the next try
+        missing = _missing_fast_tiles(tiles)
+        if missing:
+            why = f"{type(last).__name__}: {last}" if last is not None else "stopped"
+            raise RuntimeError(f"{len(missing)} of {len(tiles)} map tiles not read; {why}")
+    if missing:
+        raise RuntimeError(f"{len(missing)} of {len(tiles)} map tiles not read yet")
+    src, seen = FastRoads(), set()
+    src.tiles = tiles
+    with _fast_lock:
+        rows = [w for t in sorted(tiles) if t in _fast_tiles for w in _fast_tiles[t][1]]
+    for geom, keys, info in rows:             # a road on a tile edge is in both
+        same = (tuple(geom), frozenset(keys))
+        if same not in seen:
+            seen.add(same)
+            src.add_way(geom, keys, info)
+    src._ways = []
     with _fast_lock:
         _fast_cache.append((time.monotonic(), src))
         del _fast_cache[:-FAST_CACHE_MAX]
-    mine.set_result(src)
     return src
 
 
-def fast_roads_near(lat, lng, reach_km, deadline_s=30) -> FastRoads:
+def cached_fast_roads(s, w, n, e, deadline_s=60) -> FastRoads:
+    """A FastRoads index covering the box, from the cache, the store or Overpass."""
+    d = FAST_TILE_DEG
+    return _fast_from_tiles([(i, j) for i in range(int(s // d), int(n // d) + 1)
+                             for j in range(int(w // d), int(e // d) + 1)], deadline_s)
+
+
+def fast_roads_for(coords_lists, deadline_s=60) -> FastRoads:
+    """The same for just the tiles these routes pass through (fewer than their box)."""
+    return _fast_from_tiles(_fast_tiles_on(coords_lists), deadline_s)
+
+
+def fast_roads_near(lat, lng, reach_km, deadline_s=60) -> FastRoads:
     """Fast-road index for everywhere a ride of this reach from (lat, lng) can go."""
     dlat = reach_km / 111.32
     dlng = reach_km / (111.32 * max(0.2, math.cos(math.radians(lat))))

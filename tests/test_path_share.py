@@ -77,3 +77,46 @@ def test_options_report_path_pct(monkeypatch, tmp_path):
                                             "start_time": "2026-12-19T09:00",
                                             "max_path_pct": 10})])
     assert _result(a)["options"][0]["path_pct"] == 5
+
+
+def _shares(res):
+    return [round(o.candidate.path_frac, 2) for o in res.options]
+
+
+def test_the_riders_limit_holds_for_every_option(monkeypatch):
+    # the second live test: a 13% pick, with 39% and 26% as its alternatives
+    _router(monkeypatch, [(29.0, .13), (25.0, .39), (22.0, .26)], [])
+    res = _plan(max_path_pct=15)
+    assert _shares(res) == [.13]
+    assert any(n.startswith("paths: fewer options than usual") for n in res.notes)
+    _router(monkeypatch, [(29.0, .13), (25.0, .39), (22.0, .26)], [(24.0, .08), (21.0, .04)])
+    assert max(_shares(_plan(max_path_pct=15))) <= .15
+
+
+def test_without_a_limit_from_the_rider_a_little_over_is_kept_and_explained(monkeypatch):
+    _router(monkeypatch, [(29.0, .13), (25.0, .39), (22.0, .26)], [])
+    res = _plan()
+    assert _shares(res) == [.13, .26]
+    assert "26% on paths, over the usual 15%" in res.options[1].candidate.path_why
+    assert not res.options[0].candidate.path_why
+
+
+def test_when_nothing_keeps_to_the_limit_the_least_path_is_offered(monkeypatch):
+    _router(monkeypatch, [(29.0, .39), (25.0, .37), (22.0, .26)], [])
+    res = _plan(max_path_pct=15)
+    assert _shares(res) == [.26]
+    assert "no route found from here keeps under 15%" in res.options[0].candidate.path_why
+
+
+def test_the_tool_flags_an_option_over_the_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(webapp, "SHORT_DIR", tmp_path)
+    _router(monkeypatch, [(29.0, .13), (22.0, .26)], [])
+    args = {"start": f"{START[0]},{START[1]}", "distance": 36,
+            "start_time": "2026-12-19T09:00"}
+    _, a, b = _run([INIT, _call("plan_route", args),
+                    _call("plan_route", {**args, "max_path_pct": 5}, 3)])
+    top, other = _result(a)["options"]
+    assert "over_path_limit" not in top
+    assert other["over_path_limit"] is True and "26%" in other["path_note"]
+    (only,) = _result(b)["options"]
+    assert only["over_path_limit"] is True and "no route found" in only["path_note"]
