@@ -32,7 +32,7 @@ from urllib.parse import urlencode
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
-from windroute import engine, render, planner, rwgps, cues
+from windroute import engine, render, planner, rwgps, cues, store
 from windroute import workout as workoutmod
 from windroute import club as clubmod
 
@@ -172,6 +172,11 @@ def _clamp(value, lo: float, hi: float, default: float) -> float:
     if v != v:                       # NaN
         return default
     return max(lo, min(hi, v))
+
+
+@app.before_request
+def _keep_store_alive():
+    store.check_in()
 
 
 @app.after_request
@@ -621,7 +626,8 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
 # Short share links (/s/<id>): the Claude connector's map links. The share data (the
 # same #fragment a normal share link carries) is kept in a file for SHORT_TTL_S. Only
 # the server makes them (no public endpoint creates one). Render's free disk is wiped
-# on every deploy, so a link lasts SHORT_TTL_S or until the next deploy.
+# on every deploy, so a copy goes to the store (windroute/store.py) when it's set up;
+# without it a link lasts SHORT_TTL_S or until the next deploy.
 SHORT_DIR = Path(os.environ.get("SHORT_LINK_DIR", Path(__file__).parent / "data" / "shares"))
 SHORT_TTL_S = 7 * 24 * 3600
 SHORT_ID = re.compile(r"^[A-Za-z0-9_-]{8}$")
@@ -642,17 +648,32 @@ def store_short_link(fragment: str) -> str:
         path = SHORT_DIR / f"{sid}.txt"
         if not path.exists():
             path.write_text(fragment, encoding="ascii")
+            store.put_later({f"link:{sid}": fragment}, SHORT_TTL_S)
             return sid
+
+
+def _short_fragment(sid) -> str | None:
+    """The share data behind a short id, from the file or else the store."""
+    if not SHORT_ID.match(sid):
+        return None
+    path = SHORT_DIR / f"{sid}.txt"
+    if path.is_file():
+        old = time.time() - path.stat().st_mtime > SHORT_TTL_S
+        return None if old else path.read_text(encoding="ascii").strip()
+    # anyone can try ids here: cap how many reach the store, whoever asks
+    if not store.enabled() or _rate_limited("short-link-store"):
+        return None
+    found = store.get(f"link:{sid}")
+    return found if isinstance(found, str) else None
 
 
 @app.route("/s/<sid>")
 def short_link(sid):
     """A short share link: redirect to the full /share#<fragment> page."""
-    path = SHORT_DIR / f"{sid}.txt"
-    if (not SHORT_ID.match(sid) or not path.is_file()
-            or time.time() - path.stat().st_mtime > SHORT_TTL_S):
+    fragment = _short_fragment(sid)
+    if fragment is None:
         return render_template("share.html"), 404     # share.js shows "link not found"
-    return "", 302, {"Location": "/share#" + path.read_text(encoding="ascii").strip(),
+    return "", 302, {"Location": "/share#" + fragment,
                      "Cache-Control": "no-store"}
 
 

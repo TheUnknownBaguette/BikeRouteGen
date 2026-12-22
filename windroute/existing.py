@@ -17,7 +17,7 @@ from .club import _cue_road
 from .cues import LOOK_M, UNNAMED
 from .geometry import _bearing, _haversine_km, _polyline_km
 from .models import Candidate
-from .routing import MAX_RIDE_KM, _reversed_names, _smoothed_ascent
+from .routing import MAX_RIDE_KM, RoadName, _reversed_names, _smoothed_ascent
 
 MAX_FILE_BYTES = 5_000_000
 MAX_GAP_KM = 0.1              # sparse tracks (Ride with GPS keeps ~1 point per bend) are
@@ -212,6 +212,40 @@ def _locate(coords, marks) -> list:
             j = best[1]
             out.append((j, kind, text))
     return out
+
+
+# What a stored route keeps: enough to ride it through a new forecast, draw it and make
+# its files. Scores aren't kept; they're worked out again.
+_KEPT = ("distance_km", "ascent_m", "paved_frac", "unpaved_frac", "shape", "busy_frac",
+         "poor_road_frac", "fast_road_frac", "national_route_frac", "state_route_frac",
+         "town_state_route_frac", "service_frac", "path_frac", "path_run_frac",
+         "bikelane_frac", "busy_lane_frac", "sharrow_frac", "label", "name", "names_known")
+
+
+def to_dict(c: Candidate) -> dict:
+    """A route as plain JSON-able data (`from_dict` reads it back)."""
+    d = {k: getattr(c, k) for k in _KEPT}
+    d["coords"] = [[round(la, 6), round(lo, 6)] for la, lo in c.coords]
+    d["eles"] = [round(e, 1) for e in c.eles] if c.eles else None
+    if c.road_names:                       # [name, waytype, suit, paved] once per road
+        roads, index = [], {}
+        d["name_at"] = []
+        for n in c.road_names:
+            key = (str(n), getattr(n, "waytype", None), getattr(n, "suit", None),
+                   getattr(n, "paved", None))
+            if key not in index:
+                index[key] = len(roads)
+                roads.append(list(key))
+            d["name_at"].append(index[key])
+        d["roads"] = roads
+    return d
+
+
+def from_dict(d: dict) -> Candidate:
+    roads = [RoadName(*r) for r in d.get("roads") or []]
+    return Candidate(coords=[tuple(p) for p in d["coords"]], eles=d.get("eles"),
+                     road_names=[roads[i] for i in d["name_at"]] if roads else None,
+                     **{k: d[k] for k in _KEPT if k in d})
 
 
 def copy_of(c: Candidate) -> Candidate:

@@ -28,6 +28,16 @@ urllib3.util.connection.create_connection = _refuse
 
 
 @pytest.fixture(autouse=True)
+def _no_store(monkeypatch):
+    """No stored plans / links / map tiles unless a test sets up its own store."""
+    from windroute import store
+    for k in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(store, "_down_until", 0.0)
+    monkeypatch.setattr(store, "_last_use", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _no_esri(monkeypatch):
     """Keep the suite offline: the Esri geocoder answers nothing unless a test
     stubs it itself (geocode() and /suggest try it first)."""

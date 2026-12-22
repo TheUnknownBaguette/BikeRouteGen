@@ -11,7 +11,9 @@ linked (share link, /download/ file URLs) instead.
 
 Guards: the secret URL is the auth (OAuth is the later upgrade); plan_route and
 send_to_rwgps go through the web app's rate limit and the site-wide ORS cap, so a
-leaked URL can't drain the routing key. Plans live in memory for PLAN_TTL_S.
+leaked URL can't drain the routing key. A running plan lives in memory; a finished one is
+turned into a plain-data record (`_record`) that the other tools read, also kept in the
+store for STORED_TTL_S when that's set up, so it outlives a deploy.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -35,7 +38,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 import webapp
 from windroute import conditions as cond
-from windroute import cues, engine, existing, planner, render, rwgps
+from windroute import cues, engine, existing, planner, render, rwgps, store
 from windroute import wind as windmod
 from windroute import workout as workoutmod
 
@@ -44,7 +47,9 @@ MIN_SECRET_LEN = 32
 PLAN_WAIT_S = float(os.environ.get("MCP_PLAN_WAIT_S", "20"))   # then return a job id
 PLAN_TTL_S = 6 * 3600
 PLAN_MAX = 40
+STORED_TTL_S = webapp.SHORT_TTL_S     # 7 days, like the plan's short link
 INLINE_MAX_BYTES = 300_000
+PLAN_ID = re.compile(r"^[0-9a-f]{8}$")
 SAVED_START_KM = 0.3     # a route starting this close to a saved start is named after it
 LOOKUP_WAIT_S = 12.0     # no form prefetch here: give the OSM traffic / service reads
                          # time on a cold start (well inside PLAN_WAIT_S + get_plan)
@@ -219,9 +224,46 @@ def _status(plan_id: str, job: dict) -> dict:
             msg = ("Something went wrong building that plan; the routing or weather "
                    "service may be unavailable. Try again shortly.")
         return {"plan_id": plan_id, "status": "error", "error": msg}
-    if "summary" not in job:
-        job["summary"] = _summary(plan_id, job)
-    return job["summary"]
+    return _record(plan_id, job)["summary"]
+
+
+# Stands in for a Ride with GPS link in the stored workout text, until there is one
+LINK_SLOT = "ridewithgps.com/routes/0000000000"
+
+
+def _record(plan_id: str, job: dict) -> dict:
+    """A finished plan as plain data: its summary and, per option, the route, its files
+    and names. Made once per plan and kept in the store."""
+    with job["lock"]:
+        if "record" not in job:
+            out = job["future"].result()
+            result, view, inputs = out["result"], out["view"], job["inputs"]
+            options = []
+            for i in range(len(result.options)):
+                c, card = view["order"][i], view["routes"][i]
+                options.append({
+                    "route": existing.to_dict(c), "rwgps_url": inputs["rwgps"].get(i, ""),
+                    "surface_known": "surface" not in result.unknown,
+                    "rw_name": card["rw_name"], "rw_desc": card["rw_desc"],
+                    "dlname": card["dlname"].rsplit(".", 1)[0],
+                    **{f: _course_text(result, c, card, f, inputs) for f in ("gpx", "tcx")},
+                    "linked_workout": workoutmod.intervals_text(
+                        c, result.wind, result.workout, result.speed_mph,
+                        route_name=card["rw_name"], route_link=LINK_SLOT,
+                        start_name=result.location_label)})
+            job["record"] = {"summary": _summary(plan_id, job), "options": options,
+                             "label": result.location_label,
+                             "ride_type": inputs["ride_type"], "start": inputs["start"]}
+            store.put_later({f"plan:{plan_id}": job["record"]}, STORED_TTL_S)
+        return job["record"]
+
+
+def _stored(plan_id: str) -> dict | None:
+    """A plan from before the last deploy (or older than PLAN_TTL_S), from the store."""
+    if not PLAN_ID.match(plan_id):
+        return None
+    rec = store.get(f"plan:{plan_id}")
+    return rec if isinstance(rec, dict) and "options" in rec else None
 
 
 def _cafe_dict(stop, when) -> dict | None:
@@ -481,10 +523,13 @@ def _submit(run, inputs: dict) -> dict:
     status 'running'."""
     plan_id = uuid.uuid4().hex[:8]
     job = {"future": _executor.submit(run, plan_id, inputs), "created": time.time(),
-           "inputs": inputs}
+           "inputs": inputs, "lock": threading.Lock()}
     with _lock:
         _plans[plan_id] = job
     _sweep_plans()
+    if store.enabled():             # keep it even if nobody asks again before a deploy
+        job["future"].add_done_callback(
+            lambda f: _record(plan_id, job) if f.exception() is None else None)
     try:
         job["future"].result(timeout=PLAN_WAIT_S)
     except concurrent.futures.TimeoutError:
@@ -535,12 +580,12 @@ def fit_workout_to_route(
             got = _option(plan_id, option)
             if isinstance(got, dict):
                 return got
-            old, res, _, c, _ = got
-            source = {"kind": "plan", "route": c,
-                      "surface_known": "surface" not in res.unknown}
-            label, ride_type = res.location_label, old["inputs"]["ride_type"]
-            if option in old["inputs"]["rwgps"]:
-                links = {0: old["inputs"]["rwgps"][option]}
+            rec, opt = got
+            source = {"kind": "plan", "route": existing.from_dict(opt["route"]),
+                      "surface_known": opt["surface_known"]}
+            label, ride_type = rec["label"], rec["ride_type"]
+            if opt["rwgps_url"]:
+                links = {0: opt["rwgps_url"]}
         else:
             source = {"kind": "file", "text": gpx_text or tcx_text}
     except (ValueError, OverflowError) as exc:
@@ -554,39 +599,46 @@ def fit_workout_to_route(
 
 
 @mcp.tool(description="The result of a plan_route or fit_workout_to_route call that answered status 'running' "
-                      "(or any recent plan). Plans are kept for 6 hours.")
+                      "(or any recent plan). Plans are kept for 7 days.")
 def get_plan(plan_id: Annotated[str, Field(description="plan_id from plan_route.")]) -> dict[str, Any]:
     job = _job(plan_id)
-    if job is None:
-        return {"status": "error", "error": "Unknown or expired plan_id; plan again."}
-    return _status(plan_id, job)
+    if job is not None:
+        return _status(plan_id, job)
+    rec = _stored(plan_id)
+    return rec["summary"] if rec else dict(NO_PLAN)
+
+
+NO_PLAN = {"status": "error", "error": "Unknown or expired plan_id; plan again."}
 
 
 def _option(plan_id: str, option: int):
-    """(job, result, view, candidate, card) for a finished plan's option, or an error dict."""
+    """(plan record, its option's record) for a finished plan, or an error dict."""
     job = _job(plan_id)
-    if job is None:
-        return {"status": "error", "error": "Unknown or expired plan_id; plan again."}
-    st = _status(plan_id, job)
-    if st.get("status") != "done":
-        return st
-    out = job["future"].result()
-    result, view = out["result"], out["view"]
-    if not 0 <= option < len(result.options):
-        return {"status": "error", "error": f"option must be 0-{len(result.options) - 1}"}
-    return job, result, view, view["order"][option], view["routes"][option]
+    if job is not None:
+        st = _status(plan_id, job)
+        if st.get("status") != "done":
+            return st
+        rec = _record(plan_id, job)
+    else:
+        rec = _stored(plan_id)
+        if rec is None:
+            return dict(NO_PLAN)
+    if not 0 <= option < len(rec["options"]):
+        return {"status": "error", "error": f"option must be 0-{len(rec['options']) - 1}"}
+    return rec, rec["options"][option]
 
 
-def _course_bytes(result, c, card, fmt: str, inputs) -> bytes:
+def _course_text(result, c, card, fmt: str, inputs) -> str:
     fit = c.workout_fit if result.workout is not None else None
     title = card["rw_name"]
     if fmt == "gpx":
         return render.gpx_text(c.coords, title,
-                               webapp.workout_waypoints(fit, result.workout)).encode("utf-8")
+                               webapp.workout_waypoints(fit, result.workout))
     pace = inputs["pace"]
     return cues.tcx_bytes(c.coords, c.eles, workoutmod.merged_cues(c, fit, result.workout),
                           name=title, start=result.when,
-                          speed_kmh=pace if inputs["unit"] == "km" else pace * 1.609344)
+                          speed_kmh=pace if inputs["unit"] == "km" else pace * 1.609344
+                          ).decode("utf-8")
 
 
 @mcp.tool(description="A planned route as a GPX or TCX course file, with course points at "
@@ -602,12 +654,12 @@ def get_route_file(
     got = _option(plan_id, option)
     if isinstance(got, dict):
         return got
-    job, result, view, c, card = got
-    data = _course_bytes(result, c, card, format, job["inputs"])
+    _, opt = got
+    data = opt[format].encode("utf-8")
     name = f"{plan_id}-{option}.{format}"
     (webapp.OUT_DIR / name).write_bytes(data)
     out = {"url": f"{PUBLIC_URL}/download/{name}",
-           "filename": card["dlname"].rsplit(".", 1)[0] + "." + format,
+           "filename": opt["dlname"] + "." + format,
            "bytes": len(data), "expires_in_min": webapp.MAX_AGE_S // 60}
     if inline:
         out["content"] = (data.decode("utf-8") if len(data) <= INLINE_MAX_BYTES
@@ -631,27 +683,24 @@ def send_to_rwgps(
     got = _option(plan_id, option)
     if isinstance(got, dict):
         return got
-    job, result, view, c, card = got
-    inputs = job["inputs"]
-    url = inputs["rwgps"].get(option)
+    rec, opt = got
+    url = opt["rwgps_url"]
     note = ""
     if not url:
         if webapp._rate_limited("mcp-rwgps"):
             return {"status": "error", "error": "Too many uploads; wait a few minutes."}
         try:
-            route = webapp.send_to_rwgps(_course_bytes(result, c, card, "tcx", inputs),
-                                         card["rw_name"], card["rw_desc"],
-                                         card["dlname"].rsplit(".", 1)[0] + ".tcx")
+            route = webapp.send_to_rwgps(opt["tcx"].encode("utf-8"), opt["rw_name"],
+                                         opt["rw_desc"], opt["dlname"] + ".tcx")
         except webapp.RwgpsSendError as exc:
             return {"status": "error", "error": str(exc)}
         url, note = route["url"], route.get("note", "")
-        inputs["rwgps"][option] = url
-        job.pop("summary", None)                       # summaries now carry the link
-    out = {"url": url,
-           "intervals_workout": workoutmod.intervals_text(
-               c, result.wind, result.workout, result.speed_mph,
-               route_name=card["rw_name"], route_link=url.replace("https://", ""),
-               start_name=result.location_label)}
+        opt["rwgps_url"] = url                         # a second send returns this one
+        rec["summary"]["options"][option]["intervals_workout"] = (
+            opt["linked_workout"].replace(LINK_SLOT, url))
+        store.put_later({f"plan:{plan_id}": rec}, STORED_TTL_S)
+    out = {"url": url, "intervals_workout": opt["linked_workout"].replace(
+        LINK_SLOT, url.replace("https://", ""))}
     if note:
         out["note"] = note
     return out
