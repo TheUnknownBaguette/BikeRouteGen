@@ -39,3 +39,38 @@ def test_closer_distance_does_not_promote_a_much_worse_route():
     assert bad not in _picks(top, bad, good, fine)
     near = _cand(0.95, 0.05, km=48.0)
     assert _picks(top, near, good)[1] is near
+
+
+# --------------------------------------------------------------------------- #
+# Wording (Dec 22 live test)
+# --------------------------------------------------------------------------- #
+def test_a_plan_by_time_talks_about_time():
+    from windroute import scoring
+    from tests.test_workout import NORTH_WIND, _out_back
+    a, b = _out_back(20.0), _out_back(27.0)
+    b.shape = "loop"
+    for c, err in ((a, -.05), (b, 0.0)):
+        c.time_error, c.ride_hours, c.total_score = err, 2 * (1 + err), 1.0
+    timed = scoring.select_route_options([a, b], NORTH_WIND, "road", 54.0, 1, duration_min=120)
+    assert timed[1].headline == "Closer to your time"
+    assert timed[1].reasons[0] == "closest to the time you asked for (2:00)"
+    assert "distance" not in " ".join(timed[1].reasons + [timed[1].headline])
+    plain = scoring.select_route_options([a, b], NORTH_WIND, "road", 54.0, 1)
+    assert plain[1].headline == "Closer to your distance"
+
+
+def test_little_wind_is_called_light_not_into_wind_first():
+    from windroute import scoring
+    from windroute.models import Wind
+    from tests.test_workout import _out_back
+
+    def verdict(mph, deg=0.0):
+        c = _out_back(20.0)
+        scoring.evaluate([c], Wind(deg, mph, mph, "x"), "road", 40.0)
+        assert mph < 2 or c.wind_score != 0 or deg
+        return c, scoring.wind_verdict(c)
+    c, said = verdict(1.5)
+    assert said == "light wind, direction doesn't matter much" and c.wind_score > 0.2
+    assert "little wind out" in scoring.wind_summary(c)
+    assert verdict(12.0)[1] == "into wind first"
+    assert verdict(15.0, 90.0)[1] == "mostly crosswind"          # strong, but from the side

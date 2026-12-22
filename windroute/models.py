@@ -133,6 +133,7 @@ class Candidate:
                                 # (with a changing wind: minus a net-headwind penalty)
     head_out_mph: float = 0.0   # mean headwind (+) / tailwind (-) met on the first half
     head_back_mph: float = 0.0  # ... and on the second half, at your riding speed
+    wind_mph: float | None = None   # forecast wind speed over the ride (None = not computed)
     ride_hours: float = 0.0     # time to ride the scored route at your pace, slowed by
                                 # headwinds / sped up by tailwinds (0 = not computed)
     self_intersections: int = 0 # times the route crosses itself (tangle / messiness signal)

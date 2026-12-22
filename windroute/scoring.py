@@ -233,9 +233,13 @@ def _hhmm(hours):
     return f"{m // 60}:{m % 60:02d}"
 
 
+LITTLE_WIND_MPH = 2.0
+CALM_MPH = 8.0
+
+
 def _wind_phrase(mph, leg):
     """'12 mph headwind out' / '6 mph tailwind home' / 'little wind home'."""
-    if abs(mph) < 2.0:
+    if abs(mph) < LITTLE_WIND_MPH:
         return f"little wind {leg}"
     return f"{abs(mph):.0f} mph {'headwind' if mph > 0 else 'tailwind'} {leg}"
 
@@ -248,6 +252,11 @@ def wind_summary(c: Candidate) -> str:
 
 def wind_verdict(c: Candidate) -> str:
     """Short label for a route's wind line (cards / candidate table)."""
+    if max(abs(c.head_out_mph), abs(c.head_back_mph)) < LITTLE_WIND_MPH:
+        if c.wind_mph is not None and c.wind_mph >= CALM_MPH:
+            return "mostly crosswind"
+        if c.wind_mph or c.wind_score:        # not "no forecast"
+            return "light wind, direction doesn't matter much"
     if c.wind_score > 0.2:
         return "into wind first" if c.head_out_mph >= 0 else "tailwind first"
     if c.wind_score < -0.2:
@@ -621,6 +630,10 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
             c.wind_score = c.head_out_mph = c.head_back_mph = 0.0
             c.ride_hours = _polyline_km(geom) / (max(1.0, speed_mph) * _MPH_TO_KMH)
             wind_norm = 0.5
+        if wind.known:
+            at = ((wind.field.at(*c.coords[0], f * c.ride_hours)[1] for f in (0, .5, 1))
+                  if wind.field is not None else (wind.speed_mph,) * 3)
+            c.wind_mph = sum(at) / 3.0
 
         # The scoring is fully weights-driven, no ride-type branch in the formula.
         # Road: a steep, ramping penalty on KNOWN gravel (0 weight on gravel rides).
