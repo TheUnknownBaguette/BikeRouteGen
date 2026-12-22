@@ -127,9 +127,11 @@ def test_tools_are_listed_with_schemas():
     _, r = _run([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
     assert set(tools) >= {"plan_route", "get_plan", "get_route_file", "send_to_rwgps",
-                          "get_wind", "list_saved_starts", "fit_workout_to_route"}
+                          "get_wind", "list_saved_starts", "fit_workout_to_route",
+                          "get_conditions"}
     props = tools["plan_route"]["inputSchema"]["properties"]
     assert {"start", "distance", "start_time", "pace_mph", "workout"} <= set(props)
+    assert {"start", "start_time"} == set(tools["plan_route"]["inputSchema"]["required"])
     # the server runs in UTC: a missing start time must not silently mean server-"now"
     assert "start_time" in tools["plan_route"]["inputSchema"]["required"]
     assert "start_time" in tools["get_wind"]["inputSchema"]["required"]

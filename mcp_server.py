@@ -6,7 +6,7 @@ GPX/TCX files, share-link payload). `asgi.py` mounts this at `/mcp/<MCP_SECRET>`
 (Streamable HTTP) next to the Flask site.
 
 Tools: plan_route and fit_workout_to_route (+ get_plan to poll a slow one), get_route_file, send_to_rwgps,
-get_wind, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
+get_wind, get_conditions, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
 linked (share link, /download/ file URLs) instead.
 
 Guards: the secret URL is the auth (OAuth is the later upgrade); plan_route and
@@ -16,6 +16,7 @@ leaked URL can't drain the routing key. Plans live in memory for PLAN_TTL_S.
 from __future__ import annotations
 
 import concurrent.futures
+import datetime as dt
 import json
 import math
 import os
@@ -33,6 +34,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 import webapp
+from windroute import conditions as cond
 from windroute import cues, engine, existing, planner, render, rwgps
 from windroute import wind as windmod
 from windroute import workout as workoutmod
@@ -375,7 +377,10 @@ mcp = MCPServer(
         "headwind) on the route and get an Intervals.icu workout with distance-based steps "
         "matched to it. If the rider already has a route, use fit_workout_to_route. Plans "
         "take 5-40 s: if a tool says status 'running', call "
-        "get_plan with its plan_id. Use get_wind to decide indoor vs outdoor cheaply."),
+        "get_plan with its plan_id. Use get_conditions for "
+        "temperature, rain, ice, daylight and the best time to start; get_wind is the quick "
+        "wind-only check. Nothing is ever changed or uploaded unless asked: suggestions such "
+        "as closest_fits are for the rider to choose from."),
 )
 
 
@@ -651,7 +656,6 @@ def get_wind(
         when_s = _parse_start_time(start_time)
     except (ValueError, OverflowError) as exc:
         return {"status": "error", "error": str(exc)[:200]}
-    import datetime as dt
     when = dt.datetime.fromisoformat(when_s)
     rows = windmod.hourly_forecast(lat, lng, when, hours)
     try:                                   # a plan from here usually follows: warm the
@@ -665,6 +669,86 @@ def get_wind(
         r["from"] = engine.compass_label(r["from_deg"])
     return {"lat": round(lat, 4), "lng": round(lng, 4), "units": "mph, local time",
             "warnings": windmod.wind_warnings(rows), "hourly": rows}
+
+
+@mcp.tool(description=(
+    "Full riding conditions at a point, and the best time to ride. Hourly temperature, "
+    "feels-like, chance and amount of precipitation, wind, gusts and direction from "
+    "start_time, plus sunrise / sunset and warnings (gusts, strong wind, cold, rain, "
+    "possible ice, finishing after sunset). Pass ride_min to also get `best_starts`: "
+    "ranked start times from start_time to the end of `until` (up to 7 days), each with a "
+    "one-line reason. Use this for 'when should I ride' and 'is it safe outside'; get_wind "
+    "is the quick wind-only version. Units: F, mph, inches, local time."))
+def get_conditions(
+    start_time: Annotated[str, Field(description=START_TIME_DOC)],
+    lat: Annotated[float | None, Field(ge=-90, le=90, description="Latitude.")] = None,
+    lng: Annotated[float | None, Field(ge=-180, le=180, description="Longitude.")] = None,
+    start: Annotated[str | None, Field(description="Or a saved start name instead of "
+                                       "lat/lng.")] = None,
+    hours: Annotated[int, Field(ge=1, le=48, description="Hourly rows to return.")] = 12,
+    ride_min: Annotated[float | None, Field(ge=10, le=900, description="Ride length in "
+                                            "minutes: adds best_starts, and the warnings "
+                                            "then cover just that ride.")] = None,
+    until: Annotated[str | None, Field(description="Last date to consider for best_starts, "
+                                       "YYYY-MM-DD (default: the date of start_time).")] = None,
+    gust_limit_mph: Annotated[float, Field(gt=0, description="Warn at gusts of this.")] = 30,
+    wind_limit_mph: Annotated[float, Field(gt=0, description="Warn at sustained wind of "
+                                           "this.")] = 20,
+    feels_limit_f: Annotated[float, Field(description="Warn when it feels colder than "
+                                          "this.")] = 35,
+    rain_limit_pct: Annotated[float, Field(gt=0, le=100, description="Warn at this chance "
+                                           "of rain.")] = 50,
+) -> dict[str, Any]:
+    if start:
+        s = find_start(start)
+        if s is None:
+            return {"status": "error", "error": f"No saved start matches {start!r}."}
+        lat, lng = s["lat"], s["lng"]
+    if lat is None or lng is None:
+        return {"status": "error", "error": "Give lat and lng, or a saved start name."}
+    try:
+        begin = dt.datetime.fromisoformat(_parse_start_time(start_time))
+        last_day = (dateparser.parse(until).date() if until else begin.date())
+    except (ValueError, OverflowError) as exc:
+        return {"status": "error", "error": str(exc)[:200]}
+    days = (last_day - begin.date()).days
+    if not 0 <= days < cond.MAX_RANGE_DAYS:
+        return {"status": "error", "error": f"`until` must be from the start date to "
+                                            f"{cond.MAX_RANGE_DAYS - 1} days after it."}
+    if webapp._rate_limited("mcp-conditions"):
+        return {"status": "error", "error": "Too many requests; wait a few minutes."}
+    try:
+        fc = cond.get_forecast(lat, lng)
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        webapp.app.logger.warning("conditions forecast failed: %s", type(exc).__name__)
+        return {"status": "error", "error": "Couldn't fetch the forecast. Try again shortly."}
+    lim = cond.Limits(gust_limit_mph, wind_limit_mph, feels_limit_f, rain_limit_pct)
+    end = begin + dt.timedelta(minutes=ride_min) if ride_min else begin + dt.timedelta(hours=hours)
+    rows = fc.during(begin, begin + dt.timedelta(hours=hours))
+    if not rows:
+        return {"status": "error", "error": "The forecast doesn't reach that time (it covers "
+                                            "about 8 days ahead)."}
+
+    def shown(r):
+        return {"time": f"{r['time']:%Y-%m-%dT%H:%M}", "temp_f": round(r["temp_f"]),
+                "feels_f": round(cond._feels(r)), "precip_pct": r["precip_pct"],
+                "precip_in": r["precip_in"], "wind_mph": round(r["wind_mph"]),
+                "gust_mph": round(r["gust_mph"] or 0),
+                "from": engine.compass_label(r["from_deg"] or 0)}
+    out = {"lat": round(lat, 4), "lng": round(lng, 4), "units": "F, mph, inches, local time",
+           "sun": {f"{d}": {"sunrise": f"{fc.sun[d][0]:%H:%M}", "sunset": f"{fc.sun[d][1]:%H:%M}"}
+                   for d in sorted({r["time"].date() for r in rows}) if d in fc.sun},
+           "warnings": list(cond.problems(fc, begin, end, lim, daylight=bool(ride_min)).values()),
+           "hourly": [shown(r) for r in rows]}
+    if ride_min:
+        last = dt.datetime.combine(last_day, dt.time(23, 59))
+        out["best_starts"] = [
+            {"rank": k + 1, "start": f"{w['start']:%Y-%m-%dT%H:%M}", "finish": f"{w['end']:%H:%M}",
+             "score": w["score"], "reason": w["reason"], "warnings": list(w["problems"])}
+            for k, w in enumerate(cond.best_windows(fc, ride_min, begin, last, lim))]
+        if not out["best_starts"]:
+            out["note"] = "No start time left in that range within the forecast."
+    return out
 
 
 @mcp.tool(description="Saved start points usable as plan_route's `start` (the club's starts "
