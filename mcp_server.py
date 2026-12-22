@@ -5,7 +5,7 @@ plan is described with the same `webapp.build_results` the web page uses (cards,
 GPX/TCX files, share-link payload). `asgi.py` mounts this at `/mcp/<MCP_SECRET>`
 (Streamable HTTP) next to the Flask site.
 
-Tools: plan_route (+ get_plan to poll a slow one), get_route_file, send_to_rwgps,
+Tools: plan_route and fit_workout_to_route (+ get_plan to poll a slow one), get_route_file, send_to_rwgps,
 get_wind, list_saved_starts. Outputs are small JSON: no maps, no base64; routes are
 linked (share link, /download/ file URLs) instead.
 
@@ -25,6 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import requests
 from dateutil import parser as dateparser
 from pydantic import BaseModel, Field
 
@@ -32,7 +33,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 import webapp
-from windroute import cues, engine, planner, render
+from windroute import cues, engine, existing, planner, render, rwgps
 from windroute import wind as windmod
 from windroute import workout as workoutmod
 
@@ -42,6 +43,7 @@ PLAN_WAIT_S = float(os.environ.get("MCP_PLAN_WAIT_S", "20"))   # then return a j
 PLAN_TTL_S = 6 * 3600
 PLAN_MAX = 40
 INLINE_MAX_BYTES = 300_000
+SAVED_START_KM = 0.3     # a route starting this close to a saved start is named after it
 LOOKUP_WAIT_S = 12.0     # no form prefetch here: give the OSM traffic / service reads
                          # time on a cold start (well inside PLAN_WAIT_S + get_plan)
 CLUB_JSON = Path(__file__).parent / "club" / "club.json"
@@ -141,6 +143,56 @@ def _run_plan(plan_id: str, inputs: dict) -> dict:
     return {"result": result, "view": view}
 
 
+def _run_fit(plan_id: str, inputs: dict) -> dict:
+    """The background job of fit_workout_to_route: no routing calls."""
+    src = inputs["source"]
+    if src["kind"] == "rwgps":
+        c, surf = _read_rwgps(src["id"])
+    elif src["kind"] == "file":
+        c, surf = existing.from_file_text(src["text"]), False
+    else:
+        c, surf = existing.copy_of(src["route"]), src["surface_known"]
+        c.names_known = src["route"].names_known
+    lat, lng = c.coords[0]
+    near = [s for s in saved_starts()
+            if engine._haversine_km((lat, lng), (s["lat"], s["lng"])) <= SAVED_START_KM]
+    label = inputs["label"] or (near[0]["name"] if near else None)
+    result = planner.fit_route(c, inputs["start"], speed_mph=inputs["pace"],
+                               workout=inputs["workout"], location_label=label,
+                               ride_type=inputs["ride_type"],
+                               lookup_wait_s=LOOKUP_WAIT_S, surface_known=surf)
+    inputs["distance"] = round(c.distance_km / 1.609344, 1)
+    view = webapp.build_results(result, unit="mi", ride_type=inputs["ride_type"],
+                                pace=inputs["pace"], distance=inputs["distance"],
+                                token=plan_id)
+    return {"result": result, "view": view}
+
+
+SEND_THE_FILE = ("Export it from Ride with GPS and send the GPX or TCX text instead "
+                 "(gpx_text / tcx_text).")
+
+
+def _read_rwgps(route_id: int):
+    """(Candidate, surface known?) for a Ride with GPS route."""
+    cfg = webapp._rwgps_config()
+    if cfg is None:
+        raise ValueError("Ride with GPS isn't set up on this site, so the link can't be "
+                         "read. " + SEND_THE_FILE)
+    try:
+        data = rwgps.get_route(cfg[0], cfg[1], route_id, timeout=15)
+    except rwgps.RwgpsError as exc:
+        webapp.app.logger.warning("rwgps route %s: %s", route_id, str(exc)[:200])
+        if any(f"HTTP {code}" in str(exc) for code in (401, 403, 404)):
+            raise ValueError(f"Ride with GPS route {route_id} is private or doesn't exist, "
+                             f"so it can't be read. " + SEND_THE_FILE) from None
+        raise ValueError("Ride with GPS returned an error for that route. Try again, or: "
+                         + SEND_THE_FILE) from None
+    except requests.RequestException:
+        raise ValueError("Couldn't reach Ride with GPS. Try again, or: "
+                         + SEND_THE_FILE) from None
+    return existing.from_rwgps(data), data.get("unpaved_pct") is not None
+
+
 def _job(plan_id: str) -> dict | None:
     _sweep_plans()
     with _lock:
@@ -200,6 +252,12 @@ def _option_dict(i: int, opt_card: dict, c, result, inputs, share_url: str) -> d
         route_link=inputs.get("rwgps", {}).get(i, ""), start_name=result.location_label)
     if unit == "km":
         d.pop("distance_mi")
+    if "traffic" in result.unknown:            # not measured is null, never 0
+        d["busy_road_pct"] = d["bike_lane_pct"] = None
+    if "surface" in result.unknown:
+        d["gravel_pct"] = None
+    if "climb" in result.unknown:
+        d["elevation_gain_m"] = d["elevation_gain_ft"] = None
     return d
 
 
@@ -220,6 +278,7 @@ def _summary(plan_id: str, job: dict) -> dict:
         lat, lng = top.coords[0]
         hours = max(1, math.ceil(top.ride_hours or 2.0))
         warnings = windmod.wind_warnings(windmod.hourly_forecast(lat, lng, result.when, hours))
+    extra = {"reverse": result.reverse} if result.reverse is not None else {}
     return {
         "plan_id": plan_id, "status": "done",
         "start": result.location_label, "when": view["when_str"],
@@ -230,6 +289,7 @@ def _summary(plan_id: str, job: dict) -> dict:
         "wind_warnings": warnings,
         "notes": view["warnings"] + view["notes"],
         "share_url": share_url,
+        **extra,
         "options": options,
         "files": "get_route_file(plan_id, option, format) gives a GPX/TCX download link "
                  "(effort start/end course points included).",
@@ -285,7 +345,8 @@ mcp = MCPServer(
         "for a start, distance and start time, ridden into the wind while fresh with the "
         "tailwind home. Pass a workout to place structured efforts (e.g. tempo into the "
         "headwind) on the route and get an Intervals.icu workout with distance-based steps "
-        "matched to it. Plans take 5-40 s: if plan_route says status 'running', call "
+        "matched to it. If the rider already has a route, use fit_workout_to_route. Plans "
+        "take 5-40 s: if a tool says status 'running', call "
         "get_plan with its plan_id. Use get_wind to decide indoor vs outdoor cheaply."),
 )
 
@@ -343,8 +404,14 @@ def plan_route(
               "shapes": shapes or ["loop", "lollipop", "rectangle"],
               "ride_area": ride_area or direction or None, "tolerance": tolerance,
               "pace": pace, "workout": wk, "rwgps": {}}
+    return _submit(_run_plan, inputs)
+
+
+def _submit(run, inputs: dict) -> dict:
+    """Start a plan job, wait PLAN_WAIT_S for it, and answer with its result or
+    status 'running'."""
     plan_id = uuid.uuid4().hex[:8]
-    job = {"future": _executor.submit(_run_plan, plan_id, inputs), "created": time.time(),
+    job = {"future": _executor.submit(run, plan_id, inputs), "created": time.time(),
            "inputs": inputs}
     with _lock:
         _plans[plan_id] = job
@@ -358,7 +425,66 @@ def plan_route(
     return _status(plan_id, job)
 
 
-@mcp.tool(description="The result of a plan_route call that answered status 'running' "
+@mcp.tool(description=(
+    "Fit a workout onto a route the rider ALREADY has (a Ride with GPS link, a GPX/TCX "
+    "file, or an option from an earlier plan) without changing the route. Use this instead "
+    "of plan_route when they name a route. Returns the same fields as plan_route: option 0 "
+    "is the route as given, option 1 the same route in reverse, and `reverse` says whether "
+    "reversing suits the workout or wind better. Null means not known for this route. Give "
+    "exactly one of rwgps_url, gpx_text, tcx_text, or plan_id (+ option). A route that came "
+    "from Ride with GPS keeps its own link; it is never uploaded again. If status is "
+    "'running', call get_plan(plan_id)."))
+def fit_workout_to_route(
+    start_time: Annotated[str, Field(description=START_TIME_DOC)],
+    rwgps_url: Annotated[str | None, Field(description="Ride with GPS route link or route "
+                                           "number.")] = None,
+    gpx_text: Annotated[str | None, Field(description="The text of a GPX file.")] = None,
+    tcx_text: Annotated[str | None, Field(description="The text of a TCX file (better: it "
+                                          "can carry road names).")] = None,
+    plan_id: Annotated[str | None, Field(description="Or a plan_id from an earlier plan ...")] = None,
+    option: Annotated[int, Field(ge=0, description="... and which option of it.")] = 0,
+    pace_mph: Annotated[float, Field(ge=5, le=30, description="Still-air average speed "
+                                     "in mph.")] = 17.0,
+    workout: Annotated[WorkoutIn | None, Field(description="Structured efforts, as in "
+                                               "plan_route.")] = None,
+) -> dict[str, Any]:
+    given = [k for k, v in (("rwgps_url", rwgps_url), ("gpx_text", gpx_text),
+                            ("tcx_text", tcx_text), ("plan_id", plan_id)) if v]
+    if len(given) != 1:
+        return {"status": "error", "error": "Give exactly one of rwgps_url, gpx_text, "
+                                            "tcx_text or plan_id."}
+    wk = workout.model_dump() if workout is not None else None
+    links, label, ride_type = {}, None, "road"
+    try:
+        workoutmod.parse_workout(wk)
+        when = _parse_start_time(start_time)
+        if rwgps_url:
+            rid = existing.route_id(rwgps_url)
+            source = {"kind": "rwgps", "id": rid}
+            links = {0: f"https://ridewithgps.com/routes/{rid}"}
+        elif plan_id:
+            got = _option(plan_id, option)
+            if isinstance(got, dict):
+                return got
+            old, res, _, c, _ = got
+            source = {"kind": "plan", "route": c,
+                      "surface_known": "surface" not in res.unknown}
+            label, ride_type = res.location_label, old["inputs"]["ride_type"]
+            if option in old["inputs"]["rwgps"]:
+                links = {0: old["inputs"]["rwgps"][option]}
+        else:
+            source = {"kind": "file", "text": gpx_text or tcx_text}
+    except (ValueError, OverflowError) as exc:
+        return {"status": "error", "error": str(exc)[:300]}
+    if webapp._rate_limited("mcp"):
+        return {"status": "error", "error": "Too many plans in a short time; wait a few "
+                                            "minutes and try again."}
+    return _submit(_run_fit, {"source": source, "label": label, "start": when, "unit": "mi",
+                              "ride_type": ride_type, "pace": pace_mph, "workout": wk,
+                              "rwgps": links})
+
+
+@mcp.tool(description="The result of a plan_route or fit_workout_to_route call that answered status 'running' "
                       "(or any recent plan). Plans are kept for 6 hours.")
 def get_plan(plan_id: Annotated[str, Field(description="plan_id from plan_route.")]) -> dict[str, Any]:
     job = _job(plan_id)

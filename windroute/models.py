@@ -137,6 +137,8 @@ class Candidate:
                                 # headwinds / sped up by tailwinds (0 = not computed)
     self_intersections: int = 0 # times the route crosses itself (tangle / messiness signal)
     total_score: float = 0.0
+    names_known: bool = True    # False: a file with no cue sheet; `road_names` then only
+                                # marks where the corners are (existing.py)
     workout_fit: object = None  # workout.WorkoutFit when planned with a workout
 
     @property

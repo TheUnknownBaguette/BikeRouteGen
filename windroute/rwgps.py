@@ -167,6 +167,14 @@ def get_trip(api_key: str, auth_token: str, trip_id, timeout: int = DEFAULT_TIME
     return _first(data, "trip", default=data)
 
 
+def get_route(api_key: str, auth_token: str, route_id: int,
+              timeout: int = DEFAULT_TIMEOUT) -> dict:
+    """A route's JSON (name, track_points, course_points). Raises RwgpsError when it
+    doesn't exist or this account can't see it (a private route answers 403 or 404)."""
+    data = _get(f"routes/{int(route_id)}.json", api_key, auth_token, timeout=timeout)
+    return _first(data, "route", default=data)
+
+
 # --------------------------------------------------------------------------- #
 # Routes: upload a planned route (GPX) into the account
 # --------------------------------------------------------------------------- #

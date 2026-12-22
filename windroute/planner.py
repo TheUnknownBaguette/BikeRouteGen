@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from dateutil import parser as dateparser
 
 from . import engine, exposure, surface, zones, regions, learn, naming
+from . import existing
 from . import workout as workout_mod
 from .club import OWN_START
 from .corrections import CorrectionCache
@@ -46,6 +47,9 @@ class PlanResult:
     timings: dict = field(default_factory=dict)  # stage -> seconds, in pipeline order + "total"
     workout: "workout_mod.Workout | None" = None  # the parsed workout (None = none given)
     speed_mph: float = engine.DEFAULT_RIDE_SPEED_MPH  # the still-air pace planned at
+    unknown: frozenset = frozenset()   # what couldn't be read off an existing route:
+                                       # "traffic" | "surface" | "climb" (`fit_route`)
+    reverse: dict | None = None        # `fit_route`: how riding it the other way compares
 
     def timing_line(self) -> str:
         """'geocode 0.31s, wind 1.20s, ... total 6.42s' for logs."""
@@ -394,6 +398,112 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                       region=region, data_confidence=data_confidence,
                       ors_calls=engine.ors_call_total() - ors_start,
                       timings={**sw.result()}, workout=workout, speed_mph=speed_mph)
+
+
+def fit_route(route, start, *, speed_mph=engine.DEFAULT_RIDE_SPEED_MPH, workout=None,
+              location_label=None, ride_type="road", fast_roads=True, wind_exposure=True,
+              lookup_wait_s=None, surface_known=True) -> PlanResult:
+    """Ride an existing route (`existing.py`; a Candidate) through the forecast and fit a
+    workout onto it, unchanged. No routing calls.
+
+    Returns the same `PlanResult` a plan does, so front-ends show it the same way:
+    option 0 is the route as given and option 1 the same line in reverse (when that makes
+    sense), always in that order; `reverse` says whether turning round is better.
+    """
+    workout = workout_mod.parse_workout(workout)
+    when = start if isinstance(start, dt.datetime) else dateparser.parse(start)
+    notes, sw = [], _Stopwatch()
+    given = route
+    lat, lng = given.coords[0]
+    km = given.distance_km
+    back, why = existing.reverse_of(given)
+    routes = [given] + ([back] if back is not None else [])
+    pts = given.coords
+    box = surface._bbox(pts)
+    fast_job = (_background.submit(surface.cached_fast_roads, *box)
+                if fast_roads and given.names_known else None)
+    exposure_job = (_background.submit(exposure.exposure_for, lat, lng, km)
+                    if wind_exposure else None)
+    wind = engine.get_wind(lat, lng, when, radius_km=km)
+    if not wind.known:
+        notes.append("wind: couldn't fetch a forecast for this location, so the efforts "
+                     "are placed without the wind.")
+    sw.lap("wind")
+    unknown = set() if surface_known else {"surface"}
+    if not given.eles:
+        unknown.add("climb")
+    fast_src = None
+    if fast_job is not None:
+        note, fast_src = _apply_fast_roads(routes, fast_job, wait_s=lookup_wait_s)
+        if note:
+            notes.append(note)
+    if fast_src is None:
+        unknown.add("traffic")
+    if not given.names_known:
+        notes.append("roads: this file has no cue sheet, so roads can't be named or "
+                     "checked for traffic; efforts still avoid its corners.")
+    sw.lap("traffic")
+    if exposure_job is not None:
+        wind = _with_exposure(wind, exposure_job, notes)
+        sw.lap("exposure")
+    engine.evaluate(routes, wind, ride_type, km, km, speed_mph=speed_mph)
+    if workout is not None and workout.efforts:
+        workout_mod.apply_workout(routes, wind, workout, speed_mph)
+        if not given.workout_fit.fits:
+            notes.append(f"workout: this route doesn't fit every effort "
+                         f"({given.workout_fit.note})")
+    given.name = given.name or given.label
+    options = [engine.RouteOption(given, "recommended", "As planned",
+                                  engine.scoring._option_reasons(given, wind, ride_type),
+                                  name=given.name)]
+    if back is not None:
+        back.name = f"{given.name} (reversed)"
+        options.append(engine.RouteOption(
+            back, "alternative", "Ridden in reverse",
+            engine.scoring._option_reasons(back, wind, ride_type), name=back.name))
+    sw.lap("score")
+    return PlanResult(location_label=location_label or "the route's start", when=when,
+                      wind=wind, zone=None, ranked=routes, options=options, notes=notes,
+                      timings={**sw.result()}, workout=workout, speed_mph=speed_mph,
+                      unknown=frozenset(unknown),
+                      reverse=_compare_reverse(given, back, why, wind, workout))
+
+
+REVERSE_WIND_MARGIN = 0.15     # on the -2..2 wind score: less than this is a tie
+REVERSE_FIT_MARGIN = 0.1       # on the -1..1 effort match
+
+
+def _compare_reverse(given, back, why, wind, workout) -> dict:
+    """{"possible", "workout_better", "wind_better", "summary"} for riding it reversed."""
+    if back is None:
+        return {"possible": False, "summary": f"Not compared in reverse: {why}."}
+    said = []
+    fit_better = None
+    if workout is not None and workout.efforts:
+        a, b = given.workout_fit, back.workout_fit
+        rank = {"none": 0, "weak": 1, "strong": 2}
+        fit_better = (rank[b.strength] > rank[a.strength]
+                      or (b.fits and b.strength == a.strength
+                          and b.quality > a.quality + REVERSE_FIT_MARGIN))
+        if b.fits and not a.fits:
+            said.append("the workout fits only in reverse")
+        elif a.fits and not b.fits:
+            said.append("the workout doesn't fit in reverse")
+        elif not a.fits:
+            said.append("the workout doesn't fit either way")
+        else:
+            said.append("reverse suits the workout better" if fit_better
+                        else "reverse is no better for the workout")
+    wind_better = None
+    if wind.known:
+        diff = back.wind_score - given.wind_score
+        wind_better = diff > REVERSE_WIND_MARGIN
+        said.append("reverse has the better wind (more headwind out, tailwind home)"
+                    if wind_better else "as given has the better wind"
+                    if diff < -REVERSE_WIND_MARGIN else "the wind is about the same both ways")
+    text = "; ".join(said) or "no forecast or workout to compare on"
+    return {"possible": True, "workout_better": fit_better, "wind_better": wind_better,
+            "summary": text[0].upper() + text[1:] + "."}
 
 
 def _workout_options(ranked, wind, ride_type, target_km, n_alternatives, notes):
