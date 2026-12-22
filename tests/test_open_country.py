@@ -60,7 +60,12 @@ def test_country_breaks_ties_and_the_weight_turns_it_off():
     off = scoring.evaluate(cands(), wind, "road", 48,
                            weights=replace(scoring.weights_for(None), w_country=0.0))
     assert best[0].total_score - off[-1].total_score == pytest.approx(
-        0.4 * best[0].country_frac, abs=0.01)
+        scoring.W_COUNTRY * best[0].country_frac, abs=0.01)
+
+
+def test_a_clearly_better_wind_line_beats_open_country():
+    # Joliet, 2026-12-22: 41% more country had outranked 0.7 more wind score
+    assert scoring.W_COUNTRY * 0.41 < scoring.weights_for(None).w_wind * 0.7 / 4
 
 
 def _aims(monkeypatch, **kw):
@@ -116,3 +121,13 @@ def test_a_way_out_of_town_is_offered_but_not_down_a_highway():
     opts = scoring.select_route_options([pick, farm, highway], WEST_WIND, "road", 48)
     assert opts[1].candidate is farm and opts[1].headline == "More open country"
     assert "45% in open country" in opts[1].reasons[0]
+
+
+def test_an_option_offered_for_its_roads_needs_wind_near_the_picks():
+    def headlines(wind_score):
+        pick, farm = _cand(0, -0.2, 0.7, 0.10), _cand(-0.2, 0.05, 0.5, 0.45)
+        pick.wind_score, farm.wind_score = 0.9, wind_score
+        return [o.headline for o in
+                scoring.select_route_options([pick, farm], WEST_WIND, "road", 48)]
+    assert "More open country" in headlines(0.6)
+    assert "More open country" not in headlines(-0.5)       # headwind home

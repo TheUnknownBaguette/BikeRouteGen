@@ -546,11 +546,14 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
 - **Open country** (2026-12-21, `exposure.ExposureMap.country_share`): gets suburban rides
   out to farm / forest roads. Read off the same land-cover image as wind exposure (no
   extra lookup): a spot is country when little within 500 m is built up (water counts as
-  built). Every route's `country_frac` earns `W_COUNTRY = 0.4` per share. When a heading
+  built). Every route's `country_frac` earns `W_COUNTRY = 0.1` per share (a tie-breaker; 0.4 until 2026-12-22). When a heading
   off the wind reaches 15+ points more country (`scoring.country_aim_bearing`), a wide
   (60+ degree) candidate is re-aimed there and a lollipop + rectangle are added (~3 more ORS
   calls, only then); near-wind candidates are never replaced. "More open country" is an
-  option axis (20+ points over the pick, at most 15% busy). Off with `open_country=False`,
+  option axis (20+ points over the pick, at most 15% busy). **Wind beats roads** (owner,
+  2026-12-22): options offered for their roads (country, quieter, bike lanes) need a wind
+  score within `ROADS_MAX_WIND_LOSS = 0.5` of the pick's. Don't add ways to trade wind for
+  quieter country roads; trying more headings for them was built and dropped. Off with `open_country=False`,
   and no re-aiming for a `ride_area` or a club start. Mokena 30 mi, W wind: top pick 7% ->
   48% country at the same wind score. Tests: `tests/test_open_country.py`.
 - **Wind exposure** (2026-12-17, `windroute/exposure.py`): each stretch's headwind /
