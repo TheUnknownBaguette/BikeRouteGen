@@ -76,7 +76,7 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                 location_label=None, classify=False, refine=False,
                 speed=None, near=None, fast_roads=True, club=None,
                 club_start=None, service_roads=True, wind_exposure=True,
-                workout=None, lookup_wait_s=None) -> PlanResult:
+                workout=None, lookup_wait_s=None, open_country=True) -> PlanResult:
     """Run the full planning pipeline and return a `PlanResult` (no printing/files).
 
     `service_roads` checks the routes' unnamed stretches against OSM for parking
@@ -105,6 +105,12 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     are ready, to wait for the OSM speed-limit and service-road reads. The web form
     keeps it short (it prefetches); a caller with time to spare and no prefetch (the
     MCP tools) waits longer so a cold start still gets the traffic data.
+
+    `open_country` favors getting out of town: routes earn a bonus for their share in
+    open country, and when a heading off the wind reaches clearly more of it, a few
+    candidates go that way. Read off the `wind_exposure` land-cover map, so it needs
+    that on. Candidates aren't re-aimed when the rider picked a `ride_area` or a club
+    start (its exits already lead out of town).
 
     `workout` (a dict, see `windroute.workout`) fits structured efforts onto each
     route: routes that fit every effort rank first, a better fit ranks higher, and
@@ -196,6 +202,8 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
     if club is not None:
         weights = replace(weights, w_club=club.weight,
                           w_club_country=club.country_weight)
+    if not open_country:
+        weights = replace(weights, w_country=0.0)
     if club is not None and not own:
         mixed = []                                # club loops alternate with the rest
         for s in shape_list:
@@ -237,11 +245,25 @@ def plan_routes(location, distance, unit="mi", start="now", ride_type="road",
                          f"than straight into the current "
                          f"{engine.compass_label(wind.direction_from_deg)} wind.")
 
+    country = None
+    if open_country and exposure_job is not None and not ride_area and (club is None or own):
+        try:
+            emap = exposure_job.result(timeout=EXPOSURE_WAIT_S)
+        except Exception:                      # slow or failed: aim on the wind alone
+            emap = None
+        if emap is not None:
+            country = engine.country_aim_bearing(emap, lat, lng, target_km, aim)
+        if country is not None:
+            notes.append(f"open country: a few of the routes head "
+                         f"{engine.compass_label(country)}, where the town ends sooner "
+                         f"than it does into the wind")
+        sw.lap("country")
+
     ors_start = engine.ors_call_total()           # count this plan's routing calls (Task C2)
     cands = engine.generate_candidates(
         lat, lng, target_km, ride_type, api_key, n=candidates,
         shapes=shape_list, into_wind_bearing=aim, zone=zone,
-        loop_geom=loop_geom,
+        loop_geom=loop_geom, country_bearing=country,
         club_exits=club.exits_for(club_start) if club is not None and not own else None)
     if club is not None:
         mine = ([] if own

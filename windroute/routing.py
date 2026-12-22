@@ -745,7 +745,8 @@ MAX_RIDE_KM = 250.0
 def generate_candidates(lat, lng, target_km, ride_type, api_key,
                         n=8, timeout=40,
                         shapes=("loop",), into_wind_bearing=None, zone=None,
-                        loop_geom=None, workers=ORS_MAX_WORKERS, club_exits=None):
+                        loop_geom=None, workers=ORS_MAX_WORKERS, club_exits=None,
+                        country_bearing=None):
     """Generate `n` candidate routes of ~target_km from (lat, lng).
 
     `shapes` chooses which route forms to produce ("loop", "lollipop", "rectangle",
@@ -765,6 +766,11 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
     `club_exits` (club mode; `club.Club.exits_for`) enables the "club loop" shape:
     out on a club exit, a loop in the country, home on the same or the next exit.
     It's dropped when no exit leaves room for a loop at this distance.
+
+    `country_bearing` (`scoring.country_aim_bearing`) sends some candidates to open
+    country: a shape's last one when it was only a wide (60+ degree) offset from the wind
+    anyway, plus one extra lollipop and rectangle (if asked for; ~3 more ORS calls), so
+    the good wind-aimed routes all stay in the running.
 
     `workers` bounds how many candidate ORS calls run concurrently (each candidate
     is an independent round-trip). The default turns ~12 sequential calls into a few
@@ -807,9 +813,19 @@ def generate_candidates(lat, lng, target_km, ride_type, api_key,
     for shape in plan:
         specs.append((shape, seeds[shape]))
         seeds[shape] += 1
+    to_country = set()
+    if country_bearing is not None:
+        to_country = {(s, k - 1) for s, k in seeds.items()
+                      if k and abs(_BEARING_OFFSETS[(k - 1) % len(_BEARING_OFFSETS)]) >= 60}
+        for s in ("lollipop", "rectangle"):
+            if s in shapes:
+                specs.append((s, seeds[s]))
+                to_country.add((s, seeds[s]))
 
     def _build(shape, idx):
         bearing = (center + _BEARING_OFFSETS[idx % len(_BEARING_OFFSETS)]) % 360
+        if (shape, idx) in to_country:
+            bearing = country_bearing
         if shape == "loop":
             # Clean geometric polygon loop; vary sides + travel direction by seed.
             return _make_polygon_loop(

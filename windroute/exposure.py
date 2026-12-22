@@ -15,6 +15,11 @@ wind: 1.0 in the open, down to EXPOSURE_MIN when fully sheltered. The floor keep
 counting in town too.
 
 Anything missing (the fetch failed, a point outside the box) is 1.0: today's scoring.
+
+The same image also says where the open country is (`ExposureMap.country_share`): how
+much of a route has little built-up land within TOWN_RADIUS_M. The scorer rewards it and
+the planner aims a few candidates at it, so a ride from a suburb gets out to the farm
+(or forest) roads instead of circling the subdivisions.
 """
 from __future__ import annotations
 
@@ -28,6 +33,8 @@ from collections import OrderedDict
 from concurrent.futures import Future
 
 import requests
+
+from .geometry import _haversine_km
 
 _log = logging.getLogger(__name__)
 
@@ -44,6 +51,14 @@ SHELTER_BY_CLASS = {2: 255, 7: 255, 4: 128, 11: 51}
 
 EXPOSURE_MIN = 0.6           # wind multiplier when fully sheltered (town / woods)
 SHELTER_RADIUS_M = 200       # what's within this distance shelters a stretch
+# Open country: built-up share of the land within TOWN_RADIUS_M. Up to COUNTRY_FULL is
+# country (farmsteads, a hamlet), from COUNTRY_NONE up is town, in between counts partly.
+# Open water counts as built: a lake isn't riding country, and nothing should aim at it.
+TOWN_RADIUS_M = 500
+TOWN_PIXEL_M = 100
+COUNTRY_FULL, COUNTRY_NONE = 0.2, 0.6
+NOT_COUNTRY = (1, 7)          # water, built area
+
 PIXEL_M = 30                 # wanted pixel size (the map is 10 m; 30 m is plenty)
 MAX_PX = 2000                # image side cap (bigger areas get coarser pixels)
 REACH_MIN_KM, REACH_MAX_KM = 6.0, 60.0
@@ -58,10 +73,14 @@ _warned_at = 0.0
 class ExposureMap:
     """Shelter over a lat/lng box: `factor(lat, lng)` -> wind multiplier."""
 
-    def __init__(self, south, west, north, east, width, height, shelter: bytes):
+    def __init__(self, south, west, north, east, width, height, shelter: bytes,
+                 town=None):
         self.south, self.west, self.north, self.east = south, west, north, east
         self.width, self.height = width, height
         self._shelter = shelter          # row-major, row 0 = north edge, 0..255
+        # (width, height, built-up share bytes), coarser, same layout; None when the
+        # map only carries shelter
+        self._town = town
 
     def covers(self, south, west, north, east) -> bool:
         return (self.south <= south and self.west <= west
@@ -78,6 +97,30 @@ class ExposureMap:
     def factor(self, lat, lng) -> float:
         s = self.shelter(lat, lng)
         return 1.0 if s is None else 1.0 - (1.0 - EXPOSURE_MIN) * s
+
+    def country(self, lat, lng):
+        """1 in open country .. 0 in town, or None when unknown."""
+        if self._town is None or not (self.south <= lat < self.north
+                                      and self.west <= lng < self.east):
+            return None
+        w, h, built = self._town
+        x = int((lng - self.west) / (self.east - self.west) * w)
+        y = min(h - 1, int((self.north - lat) / (self.north - self.south) * h))
+        b = built[y * w + x] / 255.0
+        return min(1.0, max(0.0, (COUNTRY_NONE - b) / (COUNTRY_NONE - COUNTRY_FULL)))
+
+    def country_share(self, coords, step_km=0.25) -> float:
+        """Share of the line's length in open country (unknown stretches count 0)."""
+        total = got = 0.0
+        for a, b in zip(coords, coords[1:]):
+            d = _haversine_km(a, b)
+            n = max(1, math.ceil(d / step_km))
+            for i in range(n):
+                f = (i + 0.5) / n
+                got += (d / n) * (self.country(a[0] + (b[0] - a[0]) * f,
+                                               a[1] + (b[1] - a[1]) * f) or 0.0)
+            total += d
+        return got / total if total else 0.0
 
 
 def reach_km(target_km: float) -> float:
@@ -116,7 +159,18 @@ def _fetch(south, west, north, east, side_km) -> ExposureMap | None:
     pixel_m = side_km * 1000 / img.width
     radius = max(1, round(SHELTER_RADIUS_M / pixel_m))
     blurred = mask.filter(ImageFilter.BoxBlur(radius))
-    return ExposureMap(south, west, north, east, img.width, img.height, blurred.tobytes())
+    return ExposureMap(south, west, north, east, img.width, img.height, blurred.tobytes(),
+                       town=_town_layer(img, side_km))
+
+
+def _town_layer(img, side_km):
+    """Built-up (and water) share within TOWN_RADIUS_M, on a coarse grid."""
+    from PIL import Image, ImageFilter
+    px = max(16, min(img.width, int(side_km * 1000 / TOWN_PIXEL_M)))
+    radius = max(1, round(TOWN_RADIUS_M / (side_km * 1000 / px)))
+    mask = img.point([255 if v in NOT_COUNTRY else 0 for v in range(256)])
+    small = mask.resize((px, px), Image.Resampling.BOX)
+    return px, px, small.filter(ImageFilter.BoxBlur(radius)).tobytes()
 
 
 def exposure_for(lat: float, lng: float, target_km: float) -> ExposureMap | None:

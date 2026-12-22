@@ -110,6 +110,7 @@ class Candidate:
     bikelane_frac: float = 0.0  # fraction on roads with an on-road bike lane (OSM only)
     busy_lane_frac: float = 0.0 # on a BUSY road (main class or ORS-poor) with a painted lane
     sharrow_frac: float = 0.0   # on a road with sharrows (shared-lane markings)
+    country_frac: float = 0.0   # in open country (land-cover map; 0 when unknown)
     turns: int = 0              # left/right turns on the cue sheet (set by `evaluate`)
     label: str = ""             # a name for the route (a club route's own name)
     name: str = ""              # the route's display name (naming.py), set by the planner

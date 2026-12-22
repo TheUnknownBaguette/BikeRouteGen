@@ -543,6 +543,16 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   back: when, back around (distance / pace), and sunrise/sunset at the start (NOAA
   approximation computed in the browser, no service), with a lights reminder when the ride
   runs in the dark.
+- **Open country** (2026-12-21, `exposure.ExposureMap.country_share`): gets suburban rides
+  out to farm / forest roads. Read off the same land-cover image as wind exposure (no
+  extra lookup): a spot is country when little within 500 m is built up (water counts as
+  built). Every route's `country_frac` earns `W_COUNTRY = 0.4` per share. When a heading
+  off the wind reaches 15+ points more country (`scoring.country_aim_bearing`), a wide
+  (60+ degree) candidate is re-aimed there and a lollipop + rectangle are added (~3 more ORS
+  calls, only then); near-wind candidates are never replaced. "More open country" is an
+  option axis (20+ points over the pick, at most 15% busy). Off with `open_country=False`,
+  and no re-aiming for a `ride_area` or a club start. Mokena 30 mi, W wind: top pick 7% ->
+  48% country at the same wind score. Tests: `tests/test_open_country.py`.
 - **Wind exposure** (2026-12-17, `windroute/exposure.py`): each stretch's headwind /
   tailwind is multiplied by how open the land around it is, from 1.0 (open) down to
   `EXPOSURE_MIN` 0.6 (fully built-up or wooded within `SHELTER_RADIUS_M` 200 m). Source:
@@ -1061,7 +1071,8 @@ his improved route-making). Every tuning decision below is backed by this:
 ## Possible next steps (discussed, NOT built)
 
 - ~~Wind-exposure weighting~~ **BUILT 2026-12-17**, see "Wind exposure" below.
-- **Transit-to-good-roads (suburban escape) by default** — the owner will ride a crosswind to
+- **BUILT 2026-12-21** (see "Open country" above): ~~Transit-to-good-roads (suburban
+  escape) by default~~ — the owner will ride a crosswind to
   reach quiet farm roads; default routes don't escape suburbia enough (only `--ride-area auto`
   does). Bias default generation toward the nearest good-riding zone when the start archetype is
   `suburban-sprawl`. See work-plan "Captured ideas".

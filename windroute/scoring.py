@@ -8,7 +8,7 @@ from .cues import make_cues
 from .geometry import (_bearing, _destination, _haversine_km, _polyline_km,
                        _self_intersections)
 from .models import Candidate, RouteOption, Wind, WindField
-from .routing import _LOOP_SIDES
+from .routing import _LOOP_SIDES, _polygon_loop_waypoints
 
 
 def wind_score(coords, into_wind_bearing) -> float:
@@ -181,6 +181,44 @@ def best_aim_bearing(field, lat, lng, target_km, speed_mph, default_bearing,
     return best_brg
 
 
+# Country aim: a heading must beat the wind aim by COUNTRY_MIN_GAIN to be worth
+# candidates, and a ride already COUNTRY_ENOUGH in the open needs no help. Between
+# headings COUNTRY_AIM_WIND only breaks near-ties toward the wind (straight into it is
+# worth 15 points of country more than crosswind); the scorer weighs the wind properly.
+COUNTRY_MIN_GAIN = 0.15
+COUNTRY_ENOUGH = 0.6
+COUNTRY_AIM_WIND = 0.15
+
+
+def country_aim_bearing(emap, lat, lng, target_km, aim, step_deg=15.0):
+    """The heading that best gets this ride out to open country, or None when the
+    wind aim already does (or nowhere within reach does).
+
+    Tries a plain loop of the target length, and a smaller one inside it, on every
+    heading and reads their share of open country off the land-cover map; the most open
+    heading wins, leaning a little toward the wind aim. (Two loops, so one that happens
+    to cut through a strip of forest preserve the roads go around doesn't win: east of
+    Mokena read 48% on one loop and the real routes got 13%.)"""
+    def probe(brg):
+        return sum(emap.country_share(
+            _polygon_loop_waypoints(lat, lng, target_km * size, brg, 6, 1, 1.25))
+            for size in (0.75, 1.0)) / 2
+
+    base = probe(aim)
+    if base >= COUNTRY_ENOUGH:
+        return None
+    best = None
+    for k in range(int(360 / step_deg)):
+        brg = (aim + k * step_deg) % 360
+        share = probe(brg)
+        if share - base < COUNTRY_MIN_GAIN:
+            continue
+        value = share + COUNTRY_AIM_WIND * math.cos(math.radians(brg - aim))
+        if best is None or value > best[0]:
+            best = (value, brg)
+    return best and best[1]
+
+
 def _steady_field(wind: Wind) -> WindField:
     """A one-point, one-hour field holding `wind` everywhere, all ride long."""
     rad = math.radians(wind.direction_from_deg)
@@ -295,6 +333,15 @@ W_PATH = 0.6                 # bumped from 0.35: now bites only on long runs, so
 W_BIKELANE = 0.3            # per share of the ride on a busy road with a painted lane
 W_SHARROW = 0.3             # per share of the ride on sharrows
 
+# Open-country bonus (owner: "will ride a crosswind to reach quiet farm roads"), per
+# share of the ride in open country (exposure.ExposureMap.country_share). Reaching 40%
+# more country is worth 0.16, about the wind gap between a crosswind loop and one aimed
+# into the wind. Where every route is alike (deep in a city, or already out in the
+# farmland) it adds the same to all of them and changes nothing.
+W_COUNTRY = 0.4
+COUNTRY_SHOW_FRAC = 0.3     # mention it on a route from this share up
+COUNTRY_PICK_TRAFFIC = 0.15 # a "More open country" pick may have this much busy road
+
 # Turn penalty (owner, 2026-10-12): ORS charges nothing for a turn on a bike, so two
 # routes it rates the same go whichever way is a hair shorter - often a 15-turn maze
 # of side streets out of town. Charged per km on the turns the cue sheet would show
@@ -370,6 +417,7 @@ class RouteWeights:
     path_run_free_frac: float = PATH_RUN_FREE_FRAC
     w_bikelane: float = W_BIKELANE     # painted lane on a busy road
     w_sharrow: float = W_SHARROW
+    w_country: float = W_COUNTRY       # 0 without a land-cover map (country_frac 0)
     w_turn: float = W_TURN
     turn_free_per_km: float = TURN_FREE_PER_KM
     w_tidy: float = W_TIDY
@@ -591,6 +639,7 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
         # so trails used to link roads ride free but a long path stretch doesn't.
         path_penalty = -max(0.0, c.path_run_frac - w.path_run_free_frac)
         service_penalty = -max(0.0, c.service_frac - w.service_free_frac)
+        c.country_frac = exposure.country_share(c.coords) if exposure is not None else 0.0
         lane_bonus = c.busy_lane_frac                 # 0 unless the OSM read came back
         c.turns = sum(1 for q in make_cues(c.coords, c.road_names)
                       if q["type"] in ("Left", "Right"))
@@ -608,7 +657,7 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
                          + (w.w_path * path_penalty) + (w.w_bikelane * lane_bonus)
                          + (w.w_service * service_penalty)
                          + (w.w_sharrow * c.sharrow_frac) + (w.w_turn * turn_penalty)
-                         + (w.w_tidy * tidy_penalty))
+                         + (w.w_tidy * tidy_penalty) + (w.w_country * c.country_frac))
         if w.w_club:                              # club mode only
             c.total_score += w.w_club * c.club_frac
         if w.w_club_country:
@@ -697,6 +746,9 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
     elif lead == "wind":
         reasons.append(f"strongest wind line - {wind_summary(c)} "
                        f"(wind score {c.wind_score:+.2f})")
+    elif lead == "country":
+        reasons.append(f"gets out of town - {c.country_frac * 100:.0f}% in open country"
+                       + (f"; {wind_summary(c)}" if wind.known else ""))
     elif lead == "quiet":
         reasons.append("quietest - least time on busy highways / long path runs")
     elif lead == "lanes":
@@ -736,6 +788,8 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
         reasons.append(f"{c.service_frac * 100:.0f}% on parking lots / service roads")
     if lead != "quiet" and c.fast_road_frac > FAST_FREE_FRAC:
         reasons.append(f"{c.fast_road_frac * 100:.0f}% on fast roads (45+ mph or 4+ lanes)")
+    if lead != "country" and c.country_frac >= COUNTRY_SHOW_FRAC:
+        reasons.append(f"{c.country_frac * 100:.0f}% in open country")
     if lead != "lanes" and c.bikelane_frac >= 0.05:
         reasons.append(f"{c.bikelane_frac * 100:.0f}% bike lane")
     if c.path_frac >= 0.05:
@@ -754,7 +808,10 @@ def _option_reasons(c: Candidate, wind: Wind, ride_type: str, lead: str = None):
 # bike lanes, with distance as a practical fallback. `lanes` is added only when
 # OSM lane data was actually consulted (else bikelane_frac is uniformly 0).
 def _option_axes(have_lane: bool, target_km: float):
+    # country first: where the pick stays in town, a way out of it is the choice a
+    # suburban rider most wants to see. Rarely 20 points apart anywhere else.
     axes = [
+        ("country", "More open country", lambda c: c.country_frac, 0.20),
         ("wind", "Stronger wind line", lambda c: c.wind_score, 0.15),
         ("quiet", "Quieter roads",
          lambda c: -(c.traffic_frac
@@ -806,6 +863,8 @@ def select_route_options(ranked, wind: Wind, ride_type: str, target_km: float,
         for c in pool:
             if val(c) - base < margin:
                 continue                        # not a real win on this axis
+            if key == "country" and c.traffic_frac > COUNTRY_PICK_TRAFFIC:
+                continue                        # out of town on a highway
             if not _options_distinct(primary, c, max_overlap, min_dist_km):
                 continue                        # too similar to the recommendation
             if any(not _options_distinct(o, c, max_overlap, min_dist_km) for o in chosen):
