@@ -354,3 +354,22 @@ def test_an_outage_stops_after_a_few_tiles(server):
     with pytest.raises(RuntimeError, match="map tiles not read"):
         surface.cached_fast_roads(41.0, -88.0, 41.9, -87.1, deadline_s=5)
     assert len({b[:2] for b in asked}) <= 4                          # of 25
+
+
+def test_quarters_that_were_read_are_kept_for_the_next_try(server):
+    # live, 2026-12-22: a dense tile's quarters never all made it in one try
+    asked, state = server
+    slow = (41.5, -87.7)
+
+    def answer(b, down=True):
+        if b[2] - b[0] > 0.15:
+            return OOM
+        return requests.Timeout("slow") if down and b[:2] == slow else {"elements": []}
+    state["answer"] = answer
+    with pytest.raises(RuntimeError, match="1 of 1 map tiles not read"):
+        surface.cached_fast_roads(41.45, -87.75, 41.55, -87.65, deadline_s=5)
+    asked.clear()
+    state["answer"] = lambda b: answer(b, down=False)
+    assert surface.cached_fast_roads(41.45, -87.75, 41.55, -87.65)
+    assert [b[:2] for b in asked] == [slow]                # not the tile, not the other three
+    assert not surface._fast_parts

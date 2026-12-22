@@ -1343,6 +1343,8 @@ FAST_TILE_MAX = 300
 FAST_CACHE_MAX = 16
 STORED_MAP_S = 14 * 24 * 3600                 # road data changes slowly
 _fast_tiles: dict = {}                        # tile -> (read at, [(geom, keys, RoadKind)])
+_fast_parts: dict = {}                        # box -> ways: quarters of a tile not all in yet
+_fast_big: set = set()                        # boxes that were too much for one query
 _fast_cache: list = []                        # [(made at, FastRoads)], newest last
 _fast_inflight: dict = {}                     # tile -> Future of a read running now
 _fast_lock = threading.Lock()
@@ -1353,6 +1355,8 @@ _fast_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 def clear_fast_cache():
     with _fast_lock:
         _fast_tiles.clear()
+        _fast_parts.clear()
+        _fast_big.clear()
         _fast_cache.clear()
         _fast_inflight.clear()
 
@@ -1368,19 +1372,39 @@ def _fast_tiles_on(coords_lists) -> set:
     return out
 
 
-def _split_fast_ways(s, w, n, e, end, splits=FAST_SPLITS) -> list:
-    """The ways in a box, read in quarters when that's too much for one query."""
-    try:
-        left = max(2.0, end - time.monotonic())
-        return FastRoads().build_bbox(s, w, n, e, deadline_s=left)._ways
-    except OverpassTooBig:
-        if splits <= 0:
-            raise
-    log.info("speed limits: %.2f deg box is too big for one query; reading quarters", n - s)
+def _split_fast_ways(s, w, n, e, splits=FAST_SPLITS) -> list:
+    """The ways in a box, read in quarters when that's too much for one query. Each read has
+    its own FAST_TILE_DEADLINE_S, and quarters that were read are kept until the whole tile
+    is in: on a slow day the four don't all make it in one try."""
+    box = (s, w, n, e)
+    with _fast_lock:
+        if box in _fast_parts:
+            return _fast_parts[box]
+        big = box in _fast_big
+    if not big:
+        try:
+            ways = FastRoads().build_bbox(*box, deadline_s=FAST_TILE_DEADLINE_S)._ways
+            if splits < FAST_SPLITS:              # a quarter; whole tiles have their own cache
+                with _fast_lock:
+                    _fast_parts[box] = ways
+            return ways
+        except OverpassTooBig:
+            if splits <= 0:
+                raise
+        with _fast_lock:
+            _fast_big.add(box)                    # don't ask for it whole again
+        log.info("speed limits: a %.2f deg box is too big for one query; reading quarters",
+                 n - s)
     mid_la, mid_lo = round((s + n) / 2, 4), round((w + e) / 2, 4)
-    return [way for box in ((s, w, mid_la, mid_lo), (s, mid_lo, mid_la, e),
-                            (mid_la, w, n, mid_lo), (mid_la, mid_lo, n, e))
-            for way in _split_fast_ways(*box, end, splits - 1)]
+    parts = ((s, w, mid_la, mid_lo), (s, mid_lo, mid_la, e),
+             (mid_la, w, n, mid_lo), (mid_la, mid_lo, n, e))
+    out = [way for part in parts for way in _split_fast_ways(*part, splits - 1)]
+    with _fast_lock:
+        for part in parts:
+            _fast_parts.pop(part, None)
+        if splits < FAST_SPLITS:
+            _fast_parts[box] = out
+    return out
 
 
 def _fast_key(t):
@@ -1391,7 +1415,7 @@ def _read_fast_tile(t):
     """One tile from Overpass, into the cache and the store."""
     d = FAST_TILE_DEG
     s, w, n, e = (round(v * d, 4) for v in (t[0], t[1], t[0] + 1, t[1] + 1))
-    ways = _split_fast_ways(s, w, n, e, time.monotonic() + FAST_TILE_DEADLINE_S)
+    ways = _split_fast_ways(s, w, n, e)
     _keep_fast_tiles({t: ways})
     store.put_later({_fast_key(t): [int(time.time()), [
         [[[round(la, 6), round(lo, 6)] for la, lo in geom], sorted(keys), list(info)]
