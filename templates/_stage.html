@@ -14,6 +14,12 @@
     <span class="name" id="elev-name">Route</span>
     <span class="meta" id="elev-meta"></span>
   </div>
+  {# phones, full-screen map: swipe (or tap the arrows) through the routes #}
+  <div class="pager" id="pager">
+    <button type="button" class="pg" id="pg-prev" aria-label="Previous route"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="track" id="pg-track"></div>
+    <button type="button" class="pg" id="pg-next" aria-label="Next route"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
   <div class="elev" id="elev"></div>
   <div class="legend">
     <span><i style="background:var(--start-pin, #16a34a)"></i>start / finish</span>

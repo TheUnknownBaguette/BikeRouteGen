@@ -1,13 +1,22 @@
 {% extends "app.html" %}
+{% from "_macros.html" import brand with context %}
 {% block title %}{{ club.name if club else 'windroute' }} — {{ label }}{% endblock %}
 {% block panel_label %}Routes{% endblock %}
+{# phones: the header says which ride this is instead of repeating the site's name #}
+{% block head_title %}
+  {{ brand() }}
+  <div class="ctx" aria-hidden="true">
+    <b>{{ label.split(', ')[0] if not label[:1] in '-0123456789' else label }}</b>
+    <span>{{ when_short }}{% if wind.known %} · {{ '%.0f'|format(wind.mph) }} mph {{ wind.from }}{% endif %}</span>
+  </div>
+{% endblock %}
 {% block head_actions %}
-  <button type="button" class="btn sm" id="share-btn" title="Copy a link to these routes">
+  <button type="button" class="btn sm" id="share-btn" title="Copy a link to these routes" aria-label="Share these routes">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
-    Share</button>
+    <span class="wide">Share</span></button>
   <a class="btn sm" href="{{ edit_url }}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
-    Edit plan</a>
+    <span>Edit<span class="wide"> plan</span></span></a>
 {% endblock %}
 
 {% macro route_card(r) -%}
@@ -134,7 +143,7 @@
         {% for r in routes | sort(attribute='rank') %}
           <tr data-route="{{ r.id }}">
             <td>{{ r.rank }}</td>
-            <td><span class="dot" style="--c: {{ r.color }}"></span>{{ r.shape }}</td>
+            <td><span class="dot" style="--c: {{ r.color }}"></span><span title="{{ r.shape }}">{{ r.name }}</span></td>
             <td>{{ r.dist_num }}</td><td>{{ r.ride_time or '–' }}</td><td>{{ r.climb }}</td>
             <td>{{ '%+.2f'|format(r.wind_score) }}</td>
             <td>{{ '%.0f'|format(r.gravel_pct) }}</td><td>{{ '%.0f'|format(r.hwy_pct) }}</td>

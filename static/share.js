@@ -193,6 +193,13 @@
     var parts = /^\s*[-+]?\d{1,3}(\.\d+)?\s*,\s*[-+]?\d{1,3}(\.\d+)?\s*$/.test(label) ? [label] : label.split(", ");
     document.getElementById("sh-title").textContent = parts[0];
     document.title = document.title.split(" — ")[0] + " — " + parts[0];   // keeps the site name
+    var ctx = document.getElementById("sh-ctx"), w = plan.wind;    // the phone header
+    if (ctx) {
+      ctx.querySelector("b").textContent = parts[0];
+      ctx.querySelector("span").textContent = [
+        String(plan.when || "").replace(/^(\w+) \w+ \d+, /, "$1 ").replace(":00", ""),
+        w && w.known ? Math.round(w.mph) + " mph " + w.from : ""].filter(Boolean).join(" · ");
+    }
     var lede = document.getElementById("sh-lede");
     lede.textContent = "";
     if (parts.length > 1) { lede.appendChild(document.createTextNode(parts.slice(1).join(", "))); lede.appendChild(document.createElement("br")); }

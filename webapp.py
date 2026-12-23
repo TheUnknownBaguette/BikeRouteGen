@@ -453,6 +453,7 @@ def plan():
     edit_pairs = [("edit", "1")] + list(f.items(multi=True))
     return render_template(
         "results.html", label=result.location_label, when_str=view["when_str"],
+        when_short=_when_short(result.when),
         meta=view["meta"], unit=unit, ride_type=ride_type, wind=view["wind"],
         timeline=view["timeline"], notes=view["notes"], warnings=view["warnings"],
         routes=view["routes"], payload=view["payload"],
@@ -591,9 +592,9 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         routes.append({
             "id": i, "role": role, "name": name, "headline": headline, "rank": rank_of.get(id(c), i + 1),
             "color": color, "shape": c.shape, "dist": f"{dist_num} {unit}",
-            "dist_num": dist_num, "climb": f"{c.ascent_m:.0f} m", "ride_time": ride_time,
+            "dist_num": dist_num, "climb": _climb(c.ascent_m, unit), "ride_time": ride_time,
             "verdict": engine.wind_verdict(c), "wind_score": c.wind_score,
-            "wind_line": wind_line, "reasons": _card_reasons(opt.reasons if opt else [], unit),
+            "wind_line": wind_line, "reasons": _card_reasons(opt.reasons if opt else [], unit, wind_line),
             "gravel_pct": c.unpaved_frac * 100,
             # busy highways + poor-for-bike arterials + fast roads: all "busy road"
             "hwy_pct": c.traffic_frac * 100,
@@ -613,10 +614,10 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         routes[-1]["rw_desc"] = "\n".join(x for x in [
             f"Planned at {pace:g} {'km/h' if unit == 'km' else 'mph'}",
             f"Wind: {wind_line}",
-            f"About {ride_time}, +{c.ascent_m:.0f} m climbing" if ride_time else "",
+            f"About {ride_time}, +{_climb(c.ascent_m, unit)} climbing" if ride_time else "",
             "Made with windroute",
         ] if x)
-        meta = [f"{dist_num} {unit}", ride_time, f"+{c.ascent_m:.0f} m", wind_line]
+        meta = [f"{dist_num} {unit}", ride_time, f"+{_climb(c.ascent_m, unit)}", wind_line]
         card = routes[-1]
         map_routes.append({
             "id": i, "color": color, "pick": role != "candidate", "title": name,
@@ -744,10 +745,22 @@ def _field_json(wind):
 _KM_RE = re.compile(r"(\d+(?:\.\d+)?) km\b")
 
 
-def _card_reasons(reasons, unit):
+def _climb(ascent_m, unit):
+    """'151 ft' on a plan in miles, '46 m' on one in km."""
+    return f"{ascent_m * 3.28084:.0f} ft" if unit == "mi" else f"{ascent_m:.0f} m"
+
+
+def _when_short(t):
+    """'Wed 7 AM': the ride's start for the phone header."""
+    return f"{t:%a} {_clock(t).replace(':00', '')}"
+
+
+def _card_reasons(reasons, unit, wind_line=""):
     """Option bullets for a card: drop the 'N km, +M m, ~T' line (the card's stat
-    chips already show distance/climb/time) and put distances in the plan's unit."""
-    out = [r for r in reasons if not re.match(r"\d+(?:\.\d+)? km, \+", r)]
+    chips already show distance/climb/time) and the one that only repeats the card's
+    wind line, and put distances in the plan's unit."""
+    out = [r for r in reasons if not re.match(r"\d+(?:\.\d+)? km, \+", r)
+           and not (wind_line and r == f"good wind line: {wind_line}")]
     if unit == "mi":
         out = [_KM_RE.sub(lambda m: f"{float(m.group(1)) / 1.609344:.1f} mi", r) for r in out]
     return out

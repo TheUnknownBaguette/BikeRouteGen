@@ -96,7 +96,7 @@ body.app { overflow: hidden; }
 .panel-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
   scroll-behavior: smooth; overscroll-behavior: contain; }
 .panel-content { flex: 1 0 auto; padding: 8px 20px 24px; }
-.grip { display: none; }
+.grip, .ctx, .layers-btn, .pager { display: none; }
 /* header + action bar float over the scrolling content; their edge (hairline +
    blur) only appears while something is scrolled underneath (shell.js) */
 .panel-head { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px;
@@ -522,6 +522,13 @@ table.cmp tr.active td { background: var(--brand-soft); }
    (the page scroll is the sheet drag, so it gets the OS's own momentum and
    rubber-banding for free). The grip says "this pulls up". */
 @media (max-width: 900px) {
+  /* the sheet rests at two places: peeking under the map, or full with a strip of map
+     left above it. Past "full" its own content scrolls freely. Not while typing: the
+     keyboard moves the page and a snap would pull the field away. */
+  html:has(body.app) { scroll-snap-type: y mandatory; scroll-padding-top: 72px; }
+  html:has(body.app input:not([type=radio], [type=checkbox]):focus) { scroll-snap-type: none; }
+  .shell::before { content: ""; order: -2; height: 72px; margin-bottom: -72px; scroll-snap-align: start; }
+  .panel { scroll-snap-align: start; }
   body.app { overflow: auto; }
   .shell { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
   .stage { position: sticky; top: 0; z-index: 400; height: 58vh; height: 58dvh;
@@ -530,9 +537,37 @@ table.cmp tr.active td { background: var(--brand-soft); }
   .panel { box-shadow: 0 -8px 30px rgba(15, 28, 50, .14); border-right: 0; z-index: 401;
     border-radius: 20px 20px 0 0; margin-top: -18px; }
   .panel-body { overflow: visible; display: block; }
-  .grip { display: block; width: 38px; height: 5px; border-radius: 3px; margin: 8px auto 0;
-    background: color-mix(in srgb, var(--faint) 55%, transparent); }
+  /* the bar is small, its tap area isn't */
+  .grip { display: grid; place-items: center; position: relative; z-index: 21; width: 160px; height: 44px;
+    margin: -22px auto -9px; padding: 8px 0 0; border: 0; background: none; cursor: pointer; }
+  .grip::before { content: ""; width: 38px; height: 5px; border-radius: 3px;
+    background: color-mix(in srgb, var(--faint) 55%, transparent); transition: transform var(--spring-t) var(--spring); }
+  .grip:active::before { transform: scaleX(1.25); }
+  .grip:focus-visible { outline: none; }
+  .grip:focus-visible::before { box-shadow: var(--ring); }
   .panel-head { position: relative; padding: 8px 16px 10px; background: none; }
+  /* results: which ride this is, where the site's name would be */
+  .panel-head:has(.ctx) .brand { display: none; }
+  .ctx { display: block; min-width: 0; line-height: 1.25; }
+  .ctx b, .ctx span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctx b { font-family: var(--font-display); font-size: 18px; letter-spacing: -.02em; }
+  .ctx span { color: var(--dim); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .panel-head .actions { flex: 0 0 auto; }
+  .panel-head:has(.ctx) .wide { display: none; }
+  /* the plan form: a shorter map leaves room for the start and the distance */
+  .plan-form .stage { height: 36dvh; }
+  .plan-form #loc-hint:not(.hint-warn) { display: none; }
+  /* tap areas of about 44px; small pills keep their look and grow an invisible edge.
+     16px text stops iOS zooming the page into a focused field */
+  input[type=text], input[type=number], input[type=datetime-local], select { font-size: 16px; min-height: 44px; }
+  .btn.sm, .chip { position: relative; min-height: 36px; }
+  .btn.sm::after, .chip::after { content: ""; position: absolute; inset: -5px -3px; border-radius: inherit; }
+  .chips { gap: 8px 6px; }
+  .chips:has([data-dist]) { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .chip[data-dist] { padding: 4px 0; justify-content: center; }
+  .seg-opt span, .wind-tog { min-height: 38px; }
+  .field-ic .locate { width: 44px; height: 44px; right: 0; margin-top: -22px; }
+  details.more > summary { min-height: 48px; }
   .panel.edge-top .panel-head { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .panel-content { padding: 4px 16px 24px; }
   .panel-foot { padding: 10px 16px 16px; }
@@ -548,16 +583,53 @@ table.cmp tr.active td { background: var(--brand-soft); }
   /* cards stay short (name, wind, distance / time / climb); tapping the selected
      card opens the rest (map.js toggles .open) */
   .rcard:not(.open) .stats .stat:nth-child(n+4) { display: none; }
+  /* opened: what you came for first (buttons, then the profile), the reasons last */
+  .rcard { display: flex; flex-direction: column; }
+  .rcard .why { order: 1; }
+  .mini { margin-top: 12px; min-width: 0; }
+  .mini .elev svg, .elev-card .elev svg { touch-action: pan-y; }   /* sideways is scrubbing the profile */
+  .key { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 4px 0 0; color: var(--dim); font-size: 12px; }
+  .key[hidden] { display: none; }
+  .key span { display: inline-flex; align-items: center; gap: 5px; }
+  .key i { width: 9px; height: 9px; border-radius: 2px; }
   .rcard.active:not(.open) .why, .rcard.active:not(.open) .acts { height: 0; margin-top: 0; opacity: 0; visibility: hidden; }
-  .rcard.active:not(.open) .stats::after { content: "Details \203A"; margin-left: auto; align-self: center;
-    color: var(--brand); font-size: 12.5px; font-weight: 600; }
+  /* every card keeps room for the link, so selecting one doesn't change its height */
+  .rcard:not(.open) .stats::after { content: "Details \203A"; margin-left: auto; align-self: center;
+    color: var(--brand); font-size: 12.5px; font-weight: 600; visibility: hidden; }
+  .rcard.active:not(.open) .stats::after { visibility: visible; }
   .rcard.open .stats::after { content: none; }
   .elev-card { left: 10px; right: 10px; bottom: 26px; padding: 8px 12px 6px; border-radius: var(--r3); }
   /* the half-screen map is all route: the profile shows in full-screen mode */
   body:not(.map-full) .elev-card { display: none; }
-  .elev-card .hd .meta, .legend { display: none; }
-  .basemaps { flex-direction: column; }
-  .basemaps button { padding: 5px 7px; font-size: 11px; text-align: left; }
+  .elev-card .hd, .legend span { display: none; }
+  .legend #legend-wind:not([hidden]) { display: block; font-size: 12px; }
+  .pager { display: flex; align-items: center; margin: -2px -8px 4px; }
+  .pager .pg { flex: 0 0 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 0;
+    background: none; color: var(--ink); cursor: pointer; border-radius: 12px; transition: opacity .15s, background-color .15s; }
+  .pager .pg:active { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+  .pager .pg:focus-visible { outline: none; box-shadow: var(--ring); }
+  .pager .pg:disabled { opacity: .25; }
+  .pager .pg svg { width: 20px; height: 20px; }
+  .track { flex: 1 1 0; min-width: 0; display: flex; overflow-x: auto; scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain; scrollbar-width: none; }
+  .track::-webkit-scrollbar { display: none; }
+  .page { flex: 0 0 100%; min-width: 0; padding: 4px 6px; text-align: center; scroll-snap-align: start; scroll-snap-stop: always; }
+  .page b { display: block; font-size: 15px; letter-spacing: -.01em; }
+  .page b::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--c); }
+  .page span { display: block; color: var(--dim); font-size: 12px; line-height: 1.35; }
+  /* map controls: one layers button that opens the three styles beside itself */
+  .map-btn { width: 44px; height: 44px; }
+  .layers { position: relative; }
+  .layers-btn { display: grid; }
+  .layers .basemaps { position: absolute; top: 0; left: 52px; transform-origin: 0 50%;
+    opacity: 0; visibility: hidden; transform: scale(.9);
+    transition: opacity .15s, transform var(--spring-t) var(--spring), visibility 0s .15s; }
+  .leaflet-right .layers .basemaps { left: auto; right: 52px; transform-origin: 100% 50%; }
+  .layers.open .basemaps { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+  .basemaps button { min-height: 36px; padding: 5px 13px; font-size: 13px; }
+  /* pinch zooms the small map; the full-screen one also has the buttons */
+  body:not(.map-full) .leaflet-control-zoom { display: none; }
+  .leaflet-touch .leaflet-control-zoom a, .leaflet-control-zoom a { width: 44px !important; height: 44px !important; line-height: 44px !important; }
   .leaflet-control-attribution { font-size: 9px; max-width: 70vw; white-space: normal; line-height: 1.3; }
   .leaflet-bottom { bottom: 18px; }
   .layer-tog { top: 10px; right: 10px; }
@@ -576,12 +648,14 @@ table.cmp tr.active td { background: var(--brand-soft); }
   body.map-full .elev-card .hd .meta { display: inline; }
 }
 /* the full-screen button only exists on phones (wide screens already show a big map) */
-.map-full-btn { display: none; place-items: center; width: 36px; height: 36px; padding: 0; cursor: pointer;
+.map-full-btn { display: none; }
+.map-btn { place-items: center; padding: 0; cursor: pointer;
   border: 1px solid color-mix(in srgb, var(--line-2) 70%, transparent); border-radius: 12px;
   color: var(--ink); box-shadow: var(--mat-edge), var(--sh-2); }
-.map-full-btn svg { width: 18px; height: 18px; }
+.map-btn svg { width: 19px; height: 19px; }
+.layers-btn[aria-expanded="true"],
 .map-full-btn[aria-pressed="true"] { color: var(--brand-ink); background: var(--brand-soft); }
-.map-full-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.map-btn:focus-visible { outline: none; box-shadow: var(--ring); }
 @media (max-width: 900px) { .map-full-btn { display: grid; } }
 
 /* ------------------------------------------------------------------ reading pages (about) */
@@ -610,6 +684,7 @@ footer.credits a { color: var(--dim); }
   .seg::before { transition: none; }
   .help::after, .ac-list, .loading .box { transform: none !important; filter: none !important; }
   .toast, .toast[hidden] { transform: translateX(-50%) !important; }
+  .layers .basemaps { transform: none; }
   .spinner { animation-duration: 3s; }
   .start-pin, .field-ic .locate:disabled { animation: none; }
 }

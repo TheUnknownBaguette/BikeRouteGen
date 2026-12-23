@@ -6,6 +6,8 @@
   <a class="btn sm" href="{{ url_for('about') }}">About</a>
 {% endblock %}
 
+{% block bodyclass %}app plan-form{% endblock %}
+
 {% block panel %}
   {% if club %}
   <h1 class="title">Plan a club ride</h1>
@@ -68,7 +70,7 @@
         <input type="hidden" name="near_lat" id="near_lat">
         <input type="hidden" name="near_lng" id="near_lng">
       </div>
-      <p class="hint" id="loc-hint">Or click the map to drop your start exactly where you'll roll out.</p>
+      <p class="hint" id="loc-hint">Or drop your start right on the map, exactly where you'll roll out.</p>
     </div>
     {% endif %}
 
@@ -236,7 +238,7 @@
   {% if not club %}
   <div class="overlay glass map-tip" id="map-tip">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
-    Click the map to set your start
+    Pick your start on the map
   </div>
   {% endif %}
   <div class="overlay loading" id="loading" hidden>

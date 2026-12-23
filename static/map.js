@@ -39,6 +39,9 @@
   // it at an in-between zoom without a "zoomend", so the lines keep the old zoom's
   // shape while the markers (arrows, start pin) have moved on, and the two no longer
   // line up. Say the zoom ended whenever a flight is cut short, so the lines redraw.
+  // And the other way round: when the page stutters through a flight between equal
+  // zooms, no frame changes the zoom, so no "zoom" is sent and the markers and tiles
+  // stay behind while the lines move. Send one as every flight ends.
   function finishStoppedFlights(map) {
     var flying = false, flyTo = map.flyTo, stop = map._stop;
     map.flyTo = function () {
@@ -46,16 +49,20 @@
       flying = true;
       return map;
     };
-    map.on("zoomend", function () { flying = false; });
+    map.on("zoomend", function () {
+      if (flying) { flying = false; map.fire("zoom"); }
+    });
     map._stop = function () {
       stop.call(map);
-      if (flying) { flying = false; map._moveEnd(true); }
+      if (flying) { flying = false; map.fire("zoom"); map._moveEnd(true); }
       return map;
     };
   }
 
   function makeMap(zoomPos) {
-    var map = L.map(mapEl, { zoomControl: false, scrollWheelZoom: true });
+    // phones: half zoom steps, so a route fills the small map instead of dropping a level
+    var map = L.map(mapEl, { zoomControl: false, scrollWheelZoom: true,
+      zoomSnap: window.matchMedia("(max-width: 900px)").matches ? 0.5 : 1 });
     finishStoppedFlights(map);
     L.control.zoom({ position: zoomPos }).addTo(map);
     var current = BASEMAPS[load(BASE_KEY)] ? load(BASE_KEY) : "map";
@@ -71,22 +78,44 @@
     }
     var Switcher = L.Control.extend({
       onAdd: function () {
-        var box = L.DomUtil.create("div", "basemaps glass");
+        // wide screens show the choices as a bar; phones fold them behind one button
+        var wrap = L.DomUtil.create("div", "layers");
+        var toggle = L.DomUtil.create("button", "map-btn layers-btn glass", wrap);
+        toggle.type = "button";
+        toggle.title = "Map style";
+        toggle.setAttribute("aria-label", "Map style");
+        toggle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/></svg>';
+        function open(on) {
+          wrap.classList.toggle("open", on);
+          toggle.setAttribute("aria-expanded", on ? "true" : "false");
+        }
+        open(false);
+        L.DomEvent.on(toggle, "click", function (e) { L.DomEvent.stop(e); open(!wrap.classList.contains("open")); });
+        // a tap elsewhere only closes the menu (it must not also set a start)
+        document.addEventListener("click", function (e) {
+          if (!wrap.classList.contains("open") || wrap.contains(e.target)) return;
+          open(false);
+          if (mapEl.contains(e.target)) { e.stopPropagation(); e.preventDefault(); }
+        }, true);
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && wrap.classList.contains("open")) { open(false); toggle.focus(); }
+        });
+        var box = L.DomUtil.create("div", "basemaps glass", wrap);
         box.setAttribute("role", "group");
         box.setAttribute("aria-label", "Map style");
         Object.keys(BASEMAPS).forEach(function (k) {
           var btn = L.DomUtil.create("button", "", box);
           btn.type = "button";
           btn.textContent = BASEMAPS[k].label;
-          L.DomEvent.on(btn, "click", function (e) { L.DomEvent.stop(e); use(k); });
+          L.DomEvent.on(btn, "click", function (e) { L.DomEvent.stop(e); use(k); open(false); });
           buttons[k] = btn;
         });
-        L.DomEvent.disableClickPropagation(box);
-        return box;
+        L.DomEvent.disableClickPropagation(wrap);
+        return wrap;
       }
     });
-    new Switcher({ position: zoomPos }).addTo(map);
     new FullScreen({ position: zoomPos, map: map }).addTo(map);
+    new Switcher({ position: zoomPos }).addTo(map);
     use(current);
     return map;
   }
@@ -100,7 +129,7 @@
   var FullScreen = L.Control.extend({
     onAdd: function () {
       var map = this.options.map, body = document.body, scrollY = 0;
-      var btn = L.DomUtil.create("button", "map-full-btn glass");
+      var btn = L.DomUtil.create("button", "map-btn map-full-btn glass");
       btn.type = "button";
       function label(on) {
         btn.innerHTML = on ? SHRINK : EXPAND;
@@ -266,6 +295,7 @@
     }
     sizeStage();
     var lastW = window.innerWidth;
+    var reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     var map = makeMap("topleft");
     var showAll = false, selected = -1;
     var arrows = L.layerGroup().addTo(map);
@@ -472,7 +502,7 @@
       var bounds = r.line.getBounds();
       // phones: the profile card only covers the map in full-screen mode
       var pad = !mobile.matches ? { tl: [50, 70], br: [50, 190] }
-        : document.body.classList.contains("map-full") ? { tl: [20, 60], br: [20, 150] } : { tl: [20, 56], br: [20, 20] };
+        : document.body.classList.contains("map-full") ? { tl: [30, 74], br: [30, 210] } : { tl: [20, 74], br: [20, 34] };
       map.flyToBounds(bounds, { paddingTopLeft: pad.tl, paddingBottomRight: pad.br, duration: 0.6, maxZoom: 15 });
     }
 
@@ -496,23 +526,40 @@
       });
       rows.forEach(function (c) { c.classList.toggle("active", +c.getAttribute("data-route") === id); });
       var card = cards.filter(function (c) { return +c.getAttribute("data-route") === id; })[0];
+      if (opts.from !== "pager") syncPager(opts.instant);
       if (card && opts.from !== "carousel") {
         card.scrollIntoView({ block: "nearest", inline: "center", behavior: opts.instant ? "auto" : "smooth" });
       }
       renderProfile(r);
     }
 
+    // phones: a tap on the selected card opens / closes its details. Opening pulls the
+    // sheet up and, once the card has grown, brings its end on screen.
+    function toggleCard(c, r) {
+      var on = c.classList.toggle("open");
+      renderProfile(r);
+      if (!on) return;
+      if (c.closest(".sec-picks") && window.wrSheet) window.wrSheet.full();
+      setTimeout(function () {
+        if (!c.classList.contains("open")) return;
+        var under = c.getBoundingClientRect().bottom + 12 - window.innerHeight;
+        if (under > 0) window.scrollBy({ top: under, behavior: reduced.matches ? "auto" : "smooth" });
+      }, 650);
+    }
+
     cards.forEach(function (c) {
       var id = +c.getAttribute("data-route");
       c.addEventListener("click", function (e) {
-        if (e.target.closest("a, button")) return;      // GPX link, send button
-        // phones: a tap on the selected card opens / closes its details
-        if (mobile.matches && id === selected) { c.classList.toggle("open"); return; }
+        if (e.target.closest("a, button, .mini")) return;      // GPX link, send button, chart
+        if (mobile.matches && id === selected) { toggleCard(c, routes[id]); return; }
         select(id, { from: "card" });
       });
       c.addEventListener("keydown", function (e) {
         if (e.target.closest("a, button")) return;
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(id, { from: "card" }); }
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          if (mobile.matches && id === selected) toggleCard(c, routes[id]); else select(id, { from: "card" });
+        }
       });
     });
     rows.forEach(function (row) {
@@ -532,8 +579,53 @@
     });
 
     document.querySelectorAll('input[name="layers"]').forEach(function (inp) {
-      inp.addEventListener("change", function () { showAll = inp.value === "all" && inp.checked; styleAll(); });
+      inp.addEventListener("change", function () { showAll = inp.value === "all" && inp.checked; styleAll(); syncPager(true); });
     });
+
+    // phones, full-screen map: the bottom card pages through the routes on the map.
+    // It's a native snap scroller, so a swipe tracks the finger and keeps its momentum.
+    var track = document.getElementById("pg-track");
+    var prev = document.getElementById("pg-prev"), next = document.getElementById("pg-next");
+    var pageIds = [], pageT = null;
+    function pageAt() { return track.clientWidth ? Math.round(track.scrollLeft / track.clientWidth) : 0; }
+    function syncPager(instant) {
+      if (!track) return;
+      var ids = routes.filter(function (r) { return r.pick || showAll || r.id === selected; })
+        .map(function (r) { return r.id; });
+      if (ids.join() !== pageIds.join()) {
+        pageIds = ids;
+        track.textContent = "";
+        ids.forEach(function (id) {               // as text: shared titles come from the link
+          var page = document.createElement("div"), b = document.createElement("b"), s = document.createElement("span");
+          page.className = "page";
+          page.style.setProperty("--c", routes[id].color);
+          b.textContent = routes[id].title || "Route";
+          s.textContent = routes[id].meta || "";
+          page.appendChild(b); page.appendChild(s);
+          track.appendChild(page);
+        });
+      }
+      var at = pageIds.indexOf(selected);
+      track.scrollTo({ left: at * track.clientWidth, behavior: instant || reduced.matches ? "auto" : "smooth" });
+      ends(at);
+    }
+    function ends(at) { prev.disabled = at <= 0; next.disabled = at >= pageIds.length - 1; }
+    function step(by) {
+      var id = pageIds[pageIds.indexOf(selected) + by];
+      if (id !== undefined) select(id, { from: "arrows" });
+    }
+    if (track) {
+      track.addEventListener("scroll", function () {
+        clearTimeout(pageT);
+        pageT = setTimeout(function () {
+          if (!document.body.classList.contains("map-full")) return;
+          var id = pageIds[pageAt()];
+          if (id !== undefined && id !== selected) { select(id, { from: "pager" }); ends(pageAt()); }
+        }, 90);
+      }, { passive: true });
+      prev.addEventListener("click", function () { step(-1); });
+      next.addEventListener("click", function () { step(1); });
+    }
 
     // phones: the card lists are swipeable carousels — the card you settle on is selected
     if ("IntersectionObserver" in window) {
@@ -576,8 +668,32 @@
       if (nameEl) nameEl.textContent = r.title;
       if (metaEl) metaEl.textContent = r.meta || "";
       if (dotEl) dotEl.style.setProperty("--c", r.color);
+      drawProfile(elevEl, r);
+      // phones: the opened card carries its own copy, with a key to the colors
+      cards.forEach(function (c) {
+        var mini = c.querySelector(".mini");
+        if (!mobile.matches || !c.classList.contains("open") || +c.getAttribute("data-route") !== r.id) {
+          if (mini) mini.remove();
+          return;
+        }
+        if (!mini) {
+          mini = document.createElement("div");
+          mini.className = "mini";
+          mini.innerHTML = '<div class="elev"></div><div class="key">Wind you\u2019ll meet: ' +
+            '<span><i style="background:var(--wind-head, #dc2626)"></i>head</span>' +
+            '<span><i style="background:var(--wind-cross, #d97706)"></i>cross</span>' +
+            '<span><i style="background:var(--wind-tail, #16a34a)"></i>tail</span></div>';
+          c.querySelector(".acts").after(mini);
+        }
+        mini.querySelector(".key").hidden = !(hasWind && windOn);
+        drawProfile(mini.querySelector(".elev"), r);
+      });
+    }
+
+    function drawProfile(elevEl, r) {
       if (!elevEl) return;
       elevEl.innerHTML = "";
+      var perM = unitMi ? 3.28084 : 1, eUnit = unitMi ? " ft" : " m";   // heights in the plan's unit
       var eles = r.eles || [];
       if (eles.length < 3 || eles.length !== r.coords.length) {
         elevEl.innerHTML = '<div class="elev-empty">No elevation data for this route.</div>';
@@ -585,7 +701,7 @@
       }
       var H = mobile.matches ? 64 : 96;
       var W = Math.max(260, Math.round(elevEl.clientWidth || 600));
-      var padL = 34, padR = 8, padT = 6, padB = hasWind && windOn ? 24 : 16;
+      var padL = 40, padR = 8, padT = 6, padB = hasWind && windOn ? 24 : 16;
       var total = r.cum[r.cum.length - 1] || 1;
       var ev = smooth(eles, Math.max(3, Math.round(eles.length / 90)));
       var lo = Math.min.apply(null, ev), hi = Math.max.apply(null, ev);
@@ -598,7 +714,7 @@
       var base = H - padB;
       var area = d + "L" + X(total).toFixed(1) + "," + base + "L" + X(0).toFixed(1) + "," + base + "Z";
       var unitLen = unitMi ? total * 0.621371 : total;
-      var gid = "eg" + r.id;
+      var gid = "eg" + r.id + "-" + (elevEl.id || "card");
       var svg =
         '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Elevation profile">' +
         '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
@@ -607,11 +723,11 @@
         '<path d="' + d + '" fill="none" stroke="' + r.color + '" stroke-width="2" stroke-linejoin="round"/>' +
         '<line x1="' + padL + '" y1="' + base + '" x2="' + (W - padR) + '" y2="' + base + '" style="stroke:var(--line-2)"/>' +
         windStrip(r, X, base + 2, 5) +
-        '<text x="' + (padL - 5) + '" y="' + (Y(hi) + 4).toFixed(1) + '" font-size="10" text-anchor="end" style="fill:var(--faint)">' + Math.round(hi) + '</text>' +
-        '<text x="' + (padL - 5) + '" y="' + (base).toFixed(1) + '" font-size="10" text-anchor="end" style="fill:var(--faint)">' + Math.round(Math.min.apply(null, ev)) + ' m</text>' +
+        '<text x="' + (padL - 5) + '" y="' + (Y(hi) + 4).toFixed(1) + '" font-size="10" text-anchor="end" style="fill:var(--faint)">' + Math.round(hi * perM) + '</text>' +
+        '<text x="' + (padL - 5) + '" y="' + (base).toFixed(1) + '" font-size="10" text-anchor="end" style="fill:var(--faint)">' + Math.round(Math.min.apply(null, ev) * perM) + eUnit + '</text>' +
         '<text x="' + padL + '" y="' + (H - 3) + '" font-size="10" style="fill:var(--faint)">0</text>' +
         '<text x="' + (W - padR) + '" y="' + (H - 3) + '" font-size="10" text-anchor="end" style="fill:var(--faint)">' + unitLen.toFixed(1) + (unitMi ? " mi" : " km") + '</text>' +
-        '<g id="elev-hover" style="display:none"><line y1="' + padT + '" y2="' + base + '" style="stroke:var(--dim)" stroke-dasharray="3 3"/>' +
+        '<g class="elev-hover" style="display:none"><line y1="' + padT + '" y2="' + base + '" style="stroke:var(--dim)" stroke-dasharray="3 3"/>' +
         '<circle r="4" fill="#fff" stroke="' + r.color + '" stroke-width="2.5"/>' +
         '<text font-size="11" font-weight="700" style="fill:var(--ink)"></text></g>' +
         '<rect x="' + padL + '" y="0" width="' + (W - padL - padR) + '" height="' + H + '" fill="transparent" style="cursor:crosshair"/>' +
@@ -619,7 +735,7 @@
       elevEl.innerHTML = svg;
 
       var svgEl = elevEl.querySelector("svg");
-      var g = svgEl.querySelector("#elev-hover");
+      var g = svgEl.querySelector(".elev-hover");
       var hl = g.querySelector("line"), hc = g.querySelector("circle"), ht = g.querySelector("text");
       function at(clientX) {
         var box = svgEl.getBoundingClientRect();
@@ -633,7 +749,7 @@
         hl.setAttribute("x1", px); hl.setAttribute("x2", px);
         hc.setAttribute("cx", px); hc.setAttribute("cy", py);
         var dist = unitMi ? r.cum[k] * 0.621371 : r.cum[k];
-        var txt = Math.round(eles[k]) + " m · " + dist.toFixed(1) + (unitMi ? " mi" : " km");
+        var txt = Math.round(eles[k] * perM) + eUnit + " · " + dist.toFixed(1) + (unitMi ? " mi" : " km");
         if (hasWind && windOn) {
           var sw = sectionWind(r, Math.max(0, k - 3), Math.min(r.coords.length - 1, k + 3));
           if (sw) txt += " · ~" + clock(sw.t) + " · " + (sw.eff === "calm" ? "calm" :
@@ -659,12 +775,24 @@
       }
       svgEl.addEventListener("mousemove", function (e) { at(e.clientX); });
       svgEl.addEventListener("mouseleave", out);
+      svgEl.addEventListener("touchstart", function (e) { if (e.touches[0]) at(e.touches[0].clientX); }, { passive: true });
       svgEl.addEventListener("touchmove", function (e) { if (e.touches[0]) at(e.touches[0].clientX); }, { passive: true });
       svgEl.addEventListener("touchend", out);
+      svgEl.addEventListener("touchcancel", out);
     }
 
     // full-screen map on / off: frame the route in the new map size
-    document.addEventListener("wr:mapfull", function () { if (routes[selected]) fitTo(routes[selected]); });
+    document.addEventListener("wr:mapfull", function () {
+      if (!routes[selected]) return;
+      fitTo(routes[selected]);
+      syncPager(true);
+      // back in the sheet: the route you paged to is the card in view
+      if (!document.body.classList.contains("map-full")) {
+        var card = cards.filter(function (c) { return +c.getAttribute("data-route") === selected; })[0];
+        var row = card && card.closest(".carousel");
+        if (row) row.scrollLeft = card.offsetLeft - (row.clientWidth - card.offsetWidth) / 2;
+      }
+    });
 
     var resizeT = null;
     window.addEventListener("resize", function () {

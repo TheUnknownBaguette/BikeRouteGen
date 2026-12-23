@@ -587,8 +587,8 @@ function wrPicked(lat, lng, label, zoom) {
     var li = document.createElement('li');
     li.className = 'ac-hint';
     li.textContent = data.length
-      ? 'No exact match for house number ' + m[1] + ' — pick the street, or click the map to drop a pin at your door.'
-      : 'Can’t find that address — try adding the town, or click the map to drop a pin at your door.';
+      ? 'No exact match for house number ' + m[1] + ' — pick the street, or drop a pin on the map at your door.'
+      : 'Can’t find that address — try adding the town, or drop a pin on the map at your door.';
     list.appendChild(li);
     list.hidden = false;
   }

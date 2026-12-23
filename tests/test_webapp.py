@@ -124,6 +124,19 @@ def test_card_reasons_use_plan_unit():
     assert out == ["a different option - a loop, 28.0 mi", "17% path (connectors)"]
 
 
+def test_card_reasons_skip_the_repeated_wind_line():
+    line = "8 mph headwind out, 9 mph tailwind home"
+    out = webapp._card_reasons([f"good wind line: {line}", "33% path"], "mi", line)
+    assert out == ["33% path"]
+
+
+def test_climb_and_short_time_formats():
+    import datetime as dt
+    assert webapp._climb(46, "mi") == "151 ft" and webapp._climb(46, "km") == "46 m"
+    assert webapp._when_short(dt.datetime(2026, 12, 23, 7, 0)) == "Wed 7 AM"
+    assert webapp._when_short(dt.datetime(2026, 12, 23, 17, 30)) == "Wed 5:30 PM"
+
+
 def test_index_and_about_render():
     client = webapp.app.test_client()
     assert client.get("/").status_code == 200

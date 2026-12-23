@@ -12,9 +12,9 @@
   <div class="shell">
     <aside class="panel" aria-label="{% block panel_label %}Plan{% endblock %}">
       <div class="panel-body" id="panel-body">
-        <span class="grip" aria-hidden="true"></span>
+        <button type="button" class="grip" id="grip" aria-expanded="false" aria-controls="panel-body" aria-label="Show more of the panel"></button>
         <header class="panel-head">
-          {{ brand() }}
+          {% block head_title %}{{ brand() }}{% endblock %}
           <div class="actions">{% block head_actions %}{% endblock %}</div>
         </header>
         <div class="panel-content">
