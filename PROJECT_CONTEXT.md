@@ -7,7 +7,7 @@ the non-obvious decisions behind it. Keep it updated when you finish a feature.
 **How it's used now (Dec 2026):** the owner uses the **hosted Render site**
 (bikeroutegen.onrender.com, deployed from `main`), the **Claude connector** (claude.ai as a
 coach: "plan Saturday's ride"), and **club mode** for the Champaign-Urbana club on the same
-service (routes.illinicycling.org). The CLI is for development, road notes, trip import and
+service (routes.illinicycling.org), plus the club's Discord `/route` command. The CLI is for development, road notes, trip import and
 `club-build`.
 
 **Current work:** `GAME_PLAN.md` — the agreed next steps (traffic counts, routability,
@@ -30,28 +30,31 @@ labelled maps + GPX files from the CLI (`route.png/.gpx`, `route-alt1.*`, `route
 or on an interactive map in the web app, for import into Ride with GPS.
 
 - **Location:** the project folder (`path\to\BikeRouteGen`)
-- **APIs:** OpenRouteService (routing, needs free key), Open-Meteo (geocode + wind
+- **APIs:** OpenRouteService (routing, needs free key), **Esri** World Geocoding (address
+  search, first choice) and the **US Census** geocoder (backup), Esri-hosted land cover (wind
+  shelter, open country), Open-Meteo (geocode + wind / conditions
   forecast + **archive** for historical wind, no key) with **US NWS** (`api.weather.gov`)
   as a wind fallback, OSM Nominatim (address geocode), **Photon** (komoot; web-form
   location autocomplete — built for type-ahead, which Nominatim's policy forbids),
-  Overpass (OSM surface / bike-lane / busy-path / farmland reads), **Ride with GPS v1**
-  (recorded-trip import, needs an api_key + auth_token). `ORS_API_KEY` is saved at the
+  Overpass (OSM surface / bike-lane / speed-limit / service-road / stop-sign / cafe / farmland
+  reads), **Ride with GPS v1** (trip import, route upload; needs an api_key + auth_token),
+  Discord interactions, and optional **Upstash Redis** (`store.py`). Route names use a
+  bundled GeoNames list, no lookups. `ORS_API_KEY` is saved at the
   Windows **User** level; RWGPS creds live in `~/.windroute/rwgps.json`.
 - **Owner's riding preferences (these drive the scoring):** quiet county/township
   roads; avoid busy US-highways; dislikes pure out-and-backs (retracing); uses multiuse
   paths as **connectors to reach good riding, never as the ride itself** (would never
   out-and-back a trail); loves on-road bike lanes; rides *out toward quiet rural roads
   and open farmland* for quiet riding. (All confirmed by trip-history analysis — see findings.)
-  - **Will spend real effort to reach good roads — road quality > proximity/wind line.** The
+  - **Wind beats roads (owner, 2026-12-22: "I'd rather have better wind than better roads").**
+    This replaces the June reading that road quality outranks the wind line. Open country and
+    quiet roads only settle close calls; see "Open country". Good roads still beat proximity: the
     home area (Mokena, IL) is suburban but rural country surrounds it; the owner happily rides a
-    **crosswind transit** to get off suburban roads onto quiet farm roads. So reaching good country
-    can outweigh a pure wind line. The default generated routes **don't escape suburbia enough yet**
-    (they optimize wind from the start); `--ride-area auto` does it on request. See work-plan
-    "Captured ideas" + next steps below.
+    **crosswind transit** to get off suburban roads onto quiet farm roads. Default plans aim some
+    candidates at open country since 2026-12-21; `--ride-area auto` still stages there on request.
   - **Sequences wind by EXPOSURE, not just bearing:** routes headwind legs through sheltered
-    paths/urban and saves open rural/farmland for the tailwind leg. `wind_score` doesn't model this
-    yet (it's bearing-only). Validated by recovery.gpx (Mokena, WSW wind, 2026-06-15). See "Captured
-    ideas".
+    paths/urban and saves open rural/farmland for the tailwind leg. Scored since 2026-12-17
+    ("Wind exposure"). Validated by recovery.gpx (Mokena, WSW wind, 2026-06-15).
 
 ## How to run (PowerShell)
 
@@ -97,8 +100,8 @@ click, or "my location"; pace (default 17); **When** is a `datetime-local` picke
 defaulting to the next quarter hour, with quick picks and a sunrise/sunset read-back
 (see "When field"); each advanced option has an **ⓘ hover tooltip**; a fresh form opens
 on this browser's last start (no pre-filled town otherwise).
-Routes: `/` form, `/plan`, `/share` (shared-link page), `/suggest`, `/about`,
-`/download/<file>`. `run.bat` is **self-healing**: it builds the venv on first run and
+Routes: `/` form, `/plan`, `/share` (shared-link page), `/s/<id>` (short link), `/suggest`,
+`/prefetch`, `/rwgps/send`, `/about`, `/healthz`, `/download/<file>`. `run.bat` is **self-healing**: it builds the venv on first run and
 rebuilds it if one was synced from another machine (a venv isn't relocatable — see gotchas).
 
 **Previewing locally from Claude Code:** the `bikeroutegen` entry in
@@ -160,11 +163,11 @@ windroute/
                   refine_candidate, surface/waytype fractions, _smoothed_ascent
   scoring.py      RouteWeights + archetype tables, wind_score (classic) + timed_wind_score /
                   ground_speed_mph / best_aim_bearing (changing wind), evaluate,
-                  select_route_options, explain / wind_summary / wind_verdict
+                  for_light_wind, select_route_options, wind_summary / wind_verdict
   planner.py      SHARED pipeline: plan_routes() -> PlanResult (geocode->wind->staging->generate->surface->corrections->evaluate->options); optional location_label override. No printing/files. CLI + web both call it.
   zones.py        find_ride_zone: best quiet riding zone, nearest OR a forced compass direction (prefer_bearing) — for --ride-area staging
-  regions.py      classify_region -> RegionProfile (terrain archetype): one Overpass read (roads + land-use) + Open-Meteo elevation (relief), cached per ~0.1° cell. classify_archetype() is pure. Diagnostic only so far (work-plan Task 1) — does NOT yet drive weights
-  surface.py      OSM/Overpass surface + bike-lane + busy/path + gravel-quality source (OverpassSurface); overpass_json mirror-fallback; SurfaceProvider registry (Task 5)
+  regions.py      classify_region -> RegionProfile (terrain archetype): one Overpass read (roads + land-use) + Open-Meteo elevation (relief), cached per ~0.1° cell. classify_archetype() is pure. Drives weights / shapes / zones only with `--classify` (Task 2)
+  surface.py      OSM/Overpass surface + bike-lane + busy/path + gravel-quality source (OverpassSurface); speed limits (tiles), service roads, stop signs / hazards; `servers_down`; overpass_json mirror-fallback; SurfaceProvider registry (Task 5)
   corrections.py  personal correction cache (~/.windroute/corrections.json) + road-notes parser
   rwgps.py        Ride with GPS v1 API client (auth, list/fetch trips, trip cache, creds, route upload)
   workout.py      workout-aware planning: effort windows (DP over efforts), fit ranking,
@@ -176,6 +179,8 @@ windroute/
   store.py        optional Upstash Redis store (survives a deploy); off without its env vars
   recent.py       share of a route on recently sent routes (`avoid_recent`)
   cafes.py        optional cafe stop: lookup, best pass, one-call detour
+  hours.py        OSM opening_hours: open at a given time, or unknown
+  naming.py       route names, offline, from data/places.tsv.gz (GeoNames)
   cues.py         turn-by-turn cues + TCX course file (cues + effort course points)
   render.py       map image + GPX output
   cli.py          CLI front-end: plan / classify / mark / roads-import / corrections / forget / rwgps-login / import / learn / club-build
@@ -186,6 +191,8 @@ asgi.py           prod ASGI app: MCP at /mcp/<MCP_SECRET> + Flask via a2wsgi (uv
 discord_bot.py    club /route slash command: /discord/interactions (signed by Discord), plans in
                   club mode, edits the deferred reply via the interaction webhook
 scripts/register_discord_commands.py  registers /route (run locally with the bot token)
+scripts/build_places.py  rebuilds windroute/data/places.tsv.gz from a GeoNames download
+docs/             archive/ (finished work plans), brand/ (Discord icon)
 templates/        base (head + reading layout for about) / _macros (brand, credits) / app (map
                   shell) / _stage (map overlays) / index (form) / results / share / about
 static/           style.css (all styles, light + dark) / app.js (form, address search,
@@ -219,9 +226,8 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   is a **pure** prioritized decision list (offline unit tests in `tests/test_regions.py`).
   Cached per ~0.1° cell so repeat plans in an area don't re-fetch. Verified live: Champaign IL
   → grid-farmland, Aspen CO → mountain, Naperville IL → suburban-sprawl, Outer Banks → coastal,
-  rural NV → arid-open. **Diagnostic only:** surfaced via the CLI `classify` command + `plan
-  --classify` + a web checkbox, but it does NOT yet change scoring/zone weights (that is Task 2,
-  gated so grid-farmland stays byte-identical). Degrades to `unknown` (low confidence) on any
+  rural NV → arid-open. Surfaced via the CLI `classify` command, `plan --classify` and a web
+  checkbox; with the option on it also adapts the tuning (Task 2, next). Degrades to `unknown` (low confidence) on any
   fetch failure rather than aborting a plan.
 - **Archetype-keyed weight + shape tables** (work-plan Task 2 — DONE): the route scorer,
   loop geometry, default shapes, and quiet-zone scoring now adapt to the region archetype.
@@ -696,7 +702,8 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   `/suggest` same-origin proxy; picking a suggestion routes from its **exact coords** and
   shows the address as the label via `plan_routes(location_label=…)`), a **datetime-local**
   start-time picker, and an **ⓘ tooltip** on each advanced option (ride type / surface /
-  ride-area / tolerance / candidates). Default location Chicago (privacy).
+  ride-area / tolerance / candidates). (June version: Esri now answers first, and a fresh form
+  opens on this browser's last start; see "Address search".)
 - **Responsive address search + safe typed addresses (Oct 2026):** the public Photon server
   takes ~1.5-3.5 s per query, so the field is built to feel instant anyway:
   - `/suggest?q=&lat=&lng=` biases Photon to the form map's center ("Mok" -> Mokena, not
@@ -755,8 +762,8 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     into the `#fragment` — no server storage, never expires, server never sees the route.
     ~5 KB for 3 routes. Shared pages build GPX in the browser as a blob: link (an
     `<a download>` isn't CSP-gated; scripts can't fetch() it back under `default-src 'self'`).
-- **Club mode (Oct 2026, GAME_PLAN item 8):** a second Render service from the same repo
-  with `CLUB_CONFIG=club/club.json` becomes a site for the owner's (public) Champaign-
+- **Club mode (Oct 2026, GAME_PLAN item 8):** the same Render service, with
+  `CLUB_CONFIG=club/club.json`, is also a site for the owner's (public) Champaign-
   Urbana club. `windroute/club.py`; `club.json` (hand-edited: name, starts, weight) +
   `club_data.json` (built by `cli club-build` from `club/routes/*.tcx|gpx`, which are
   gitignored, 21 MB). Two parts, both off outside club mode:
@@ -843,6 +850,25 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
   >= 5 mph, or turns >= 45° in a >= 8 mph wind, during the ride. `learn.py` still uses the
   classic `wind_score` for past trips (single historical hour).
 
+- **Route names** (2026-12-18, `naming.py`): each route gets a short club-style name
+  ("Philo–Tolono Loop") from the farthest place it passes, a second place on loops, and its
+  shape. Offline: a bundled GeoNames list (500+ people, CC BY 4.0, credited on /about). A hash
+  of the route picks the pattern, so a route keeps its name; the wind can't change it, and an
+  out-and-back is never a "Loop". Club routes keep their own names. The name is the card title
+  and leads GPX/TCX, Ride with GPS, share, CLI, Discord and MCP names. Tests:
+  `tests/test_naming.py`.
+- **Phone map** (2026-12-19): the sheet opens on just the compact route cards, and a map
+  button hides the panel for a full-screen map (back gesture or the button returns).
+- **Map servers down** (2026-12-22): once all four Overpass mirrors have failed within 3 min
+  (`surface.servers_down`), a plan waits ~1 s for a cached answer (`planner._lookup`,
+  `DOWN_WAIT_S`) instead of up to 10 s. Lookups keep running, and one good answer ends it.
+  The terrain check waits 15 s at most (`REGION_WAIT_S`).
+- **Scoring speed** (2026-12-22): `scoring._measure` keeps a route's wind, turns, crossings
+  and open country on the candidate (`_measured`) and reuses them when the same plan scores it
+  again with other weights; `geometry._self_intersections` sweeps along one axis instead of
+  comparing every pair. About 4x faster, same scores. A new measurement that depends on
+  anything outside `_measure`'s key must be added to the key. Tests:
+  `tests/test_measure_reuse.py`, `tests/test_self_crossings.py`.
 - **Club Discord command** (2026-12-18). Why: the club wants routes from its starts
   without leaving its Discord. Chosen over a gateway bot (a second always-on process, needs
   message-content access) and a Claude chat bot (API cost): Discord POSTs slash commands to
@@ -912,10 +938,10 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     log (the secret is in the path). The SDK's session manager runs once per app, so
     tests build a fresh app per request batch.
   - Tools: `plan_route` (waits up to `MCP_PLAN_WAIT_S` 20 s, else `status: running` +
-    `get_plan` poll; plans kept 6 h in memory), `start_time` REQUIRED as local wall-clock time at
+    `get_plan` poll; plans kept 6 h in memory, 7 days in the store), `start_time` REQUIRED as local wall-clock time at
     the start (Render's clock is UTC, the forecast is local; offsets are dropped, not
     converted). The web form's empty-time "now" has the same UTC issue on Render (the
-    form prefills the local hour, so it rarely bites). `get_route_file` (writes to static/out,
+    form fills in the local time, so it rarely bites). `get_route_file` (writes to static/out,
     served by the existing public `/download/`, 1 h), `send_to_rwgps` (the web button's
     upload, `webapp.send_to_rwgps`), `get_wind` (`wind.hourly_forecast`, shared cache),
     `list_saved_starts` (club.json starts + env `MCP_SAVED_STARTS`: the owner's home is
@@ -936,9 +962,9 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     SSW 11-12 mph: plan 11 s, 3 of 12 routes fit; top pick 33.4 mi lollipop, both tempos
     heading south into ~12 mph; steps 6.5+4.9+8.9+4.9+25.5+3 = 53.7 km = the route.
   - **Short links (`/s/<id>`):** `webapp.store_short_link` keeps the share fragment in a
-    file for 7 days; only the connector makes them. Render's free disk is wiped on every
+    file for 7 days; the connector and the Discord command make them. Render's free disk is wiped on every
     deploy, restart AND 15-minute idle spin-down, so a copy goes to the store (below).
-- **MCP round 2** (2026-12-22, branch `feature/mcp-round-2`). Old calls keep their meaning.
+- **MCP round 2** (2026-12-22, merged to `main`). Old calls keep their meaning.
   - **Labels:** steps keep the effort number, hyphenated ("SS 1" -> `SS-1`) so Intervals.icu
     can't read it as a value; course points `SS1 go` / `SS1 end`.
   - **`fit_workout_to_route`** (`existing.py`, `planner.fit_route`): RWGPS link/id, GPX/TCX
@@ -969,7 +995,7 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     clean-up cuts an in-and-out, which is what a cafe stop is. Picked 45-75% of the way
     round (or near `near_mi`), 30+ min before closing when the hours can be read
     (`hours.py`), on or within 300 m of the line if possible. After a detour a timed route
-    is made again smaller (at most `CAFE_CALLS` 8 ORS calls a plan; ORS allows 40 a minute);
+    is made again smaller (at most `CAFE_CALLS` 8 ORS calls a plan; ORS allows 30 a minute);
     if that fails the route is left alone and `Stop.visit_km` says what going would add.
   - **Late road lookups:** what isn't back in time is in `PlanResult.missing`;
     `finish_lookups` retries it for ~8 min in the background (cached, stored), and the
@@ -1169,18 +1195,16 @@ his improved route-making). Every tuning decision below is backed by this:
 
 ## Possible next steps (discussed, NOT built)
 
-- ~~Wind-exposure weighting~~ **BUILT 2026-12-17**, see "Wind exposure" below.
+- ~~Wind-exposure weighting~~ **BUILT 2026-12-17**, see "Wind exposure" above.
 - **BUILT 2026-12-21** (see "Open country" above): ~~Transit-to-good-roads (suburban
-  escape) by default~~ — the owner will ride a crosswind to
-  reach quiet farm roads; default routes don't escape suburbia enough (only `--ride-area auto`
-  does). Bias default generation toward the nearest good-riding zone when the start archetype is
-  `suburban-sprawl`. See work-plan "Captured ideas".
+  escape) by default~~
 - **Preferred-direction / force-a-path vs wind** (data-backed — the owner has one dominant
   heading): **directional ride-area *staging* is now built** (`--ride-area <direction>`), but
   it only biases staging. Still open: (a) a direction/path bias for **normal (non-staging)
   rides**, where the optimizer still aims into the wind first (owner often wants to ride a
   particular local trail/road out regardless); (b) a "best-day finder" scanning the 7-day
-  forecast for the day that best rewards a chosen-direction ride. The `learn` direction
+  forecast for the day that best rewards a chosen-direction ride (`get_conditions` now ranks
+  start times over 7 days, but not for a direction). The `learn` direction
   histogram could seed a default bias.
 - ~~Default the start box to the most recent start~~ **BUILT 2026-12-17**: `app.js` fills a
   fresh form (`data-fresh`, set by `/` without `?edit`) from localStorage `windroute:last-

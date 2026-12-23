@@ -31,6 +31,9 @@ third-party data and services the tool uses, which keep their own terms:
 - Esri World Geocoding Service (Esri's terms of use; "powered by Esri")
 - US National Weather Service and US Census Geocoder (US government, public domain)
 - Map tiles from OpenStreetMap, CyclOSM and OpenTopoMap (CC BY-SA)
+- GeoNames place names, bundled in windroute/data/places.tsv.gz, trimmed to name,
+  location, population and country (CC BY 4.0)
+- Leaflet, bundled in static/vendor/ (BSD 2-Clause)
 - Ride with GPS API (Ride with GPS's API terms)
 
 Keep those attributions as described in the README "Credits & data sources"

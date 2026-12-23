@@ -36,9 +36,13 @@ teaching it roads you know, importing your Ride with GPS history and building cl
      for less than one across open fields (10 m land-cover map);
    - surface (avoid gravel on road rides, seek it on gravel rides), busy roads, parking
      lots and service roads, bike lanes, multiuse paths (good as connectors, not as the
-     ride), tidiness and distance.
+     ride), turns, tidiness and distance.
+
+   A better wind line beats better roads: open country and quiet roads settle close calls.
+   In light wind (about 6 mph or less) wind counts half, and simple, quiet routes count more.
 5. **Returns three picks**, each leading on a different benefit (stronger wind line,
-   quieter roads, more bike lane, closer distance) and a genuinely different ride.
+   quieter roads, more bike lane, closer distance) and a genuinely different ride. Each gets a short
+   name from the places it passes ("Philo–Tolono Loop").
 6. Optionally **fits a workout** onto the route — each effort on a straight stretch long
    enough to hold it, into the headwind by default — and writes a distance-based
    Intervals.icu workout to match.
@@ -74,13 +78,16 @@ A plan takes ~10–40 s.
   there*: red headwind, amber crosswind, green tailwind (also as a strip under the
   elevation profile). Toggle with **Wind**.
 - **Map styles** — *Map*, *Cycling* ([CyclOSM](https://www.cyclosm.org)) and *Topo*
-  (OpenTopoMap). Click anywhere for a Street View link.
+  (OpenTopoMap). Click anywhere for a Street View link. On a phone, a button on the map
+  hides the panel and gives the map the whole screen.
 - **Download GPX**, **Send to Ride with GPS** (when the host has it set up), **Edit plan**
   (back to the form, inputs kept) and **Share**.
 
 **Share links** carry the routes *inside the link* (simplified, compressed, after the `#`),
 so nothing is stored on the server and links never expire. Expect ~5,000 characters for
-three routes — fine for messaging apps, maybe not SMS.
+three routes — fine for messaging apps, maybe not SMS. (The Claude connector and the Discord
+command hand out short `/s/…` links instead; those are stored for up to 7 days.) A shared
+link shows where the ride starts.
 
 The **About** page covers privacy (no accounts, cookies or tracking; what's sent to which
 service), the ride-safety disclaimer and the data credits.
@@ -171,7 +178,10 @@ without doing any work) so the free instance doesn't sleep.
 | `MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`, `MCP_PLAN_WAIT_S` | (optional) | Connector host/origin allow-lists and how long `plan_route` waits (default 20 s). |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | plans, `/s/` links and map lookups that survive a deploy; past routes (optional) | A free [Upstash](https://upstash.com) Redis database: copy both from its REST API section. Without them everything still works, but is forgotten on a restart. |
 | `RATE_LIMIT_PLANS`, `SITE_ORS_PER_DAY` | (optional) | Plans per IP per 5 min (default 30); site-wide daily ORS cap (default 1800). |
-| `CLUB_CONFIG`, `CLUB_HOSTS`, `CLUB_ORS_API_KEY` | club mode | See below. |
+| `CLUB_CONFIG`, `CLUB_HOSTS`, `CLUB_ORS_API_KEY` | club mode | See [Club mode](#club-mode). |
+| `MAIN_SITE_URL` | (optional) | Where the club site's "Full planner" button goes; default `PUBLIC_URL`. |
+| `DISCORD_APP_ID`, `DISCORD_PUBLIC_KEY`, `CLUB_PUBLIC_URL`, `CLUB_TZ`, `DISCORD_PLANS_PER_USER` | Discord command | See [Club Discord command](#club-discord-command-route). |
+| `SHORT_LINK_DIR` | (optional) | Folder for the short links' local copies; default `data/shares`. |
 
 The public site ships with security headers (CSP, `X-Frame-Options`, HSTS), server-side
 input limits, the rate limits above, and the `/about` page — all on by default.
@@ -230,7 +240,7 @@ morning when that would be before 6 AM or after 7 PM. Limits: 4 plans per person
 
 ## Running it locally
 
-You need [Python](https://www.python.org/downloads/) and an ORS key.
+You need [Python](https://www.python.org/downloads/) 3.11 or newer and an ORS key.
 
 ```powershell
 [Environment]::SetEnvironmentVariable("ORS_API_KEY", "PASTE_YOUR_KEY_HERE", "User")
@@ -267,6 +277,7 @@ from the ride (e.g. `jun14-30mi-loop-Swind.gpx`; `-o myride` forces `myride.*`,
 | --- | --- |
 | `-l, --location` | Town, street address, or `lat,lng` / DMS. |
 | `-d, --distance`, `--unit` | Total distance; `mi` (default) or `km`. |
+| `--duration` | Ride time in minutes, instead of `--distance`. |
 | `-t, --tolerance` | Free ± distance buffer before it's penalized (default 3). |
 | `-s, --start` | `"YYYY-MM-DD HH:MM"` or `now`. |
 | `--speed` | Still-air pace in mph (km/h with `--unit km`); default 17. |
@@ -290,7 +301,8 @@ Other commands:
 | `corrections` / `forget N` | List / delete your road notes. |
 | `roads-import road-notes.txt` | Bulk road notes from a text file, one per line: `gravel, quiet: A -> B` (tags `gravel`, `paved`, `busy`, `quiet`). Creates a template if the file is missing; `--append` keeps old entries. |
 | `rwgps-login` | Save your Ride with GPS credentials (`~/.windroute/rwgps.json`). |
-| `import` | Import your recorded Ride with GPS trips and learn a rider profile + suggested weight changes. |
+| `import` | Download your recorded Ride with GPS trips (`--limit`, `--since`, `--refresh`). |
+| `learn` | Rider profile + suggested weight changes from those trips (`--no-surface` is much faster). |
 | `club-build` | Build club roads and exits (see [Club mode](#club-mode)). |
 
 ---
@@ -326,7 +338,13 @@ windroute/
   routing.py      route generation + shapes (OpenRouteService), refinement
   scoring.py      weights, scoring, route-option selection
   workout.py      workout-aware planning: effort windows, fit ranking, Intervals.icu text
-  surface.py      OSM/Overpass surface, bike-lane, service-road data
+  surface.py      OSM/Overpass road data: surface, bike lanes, speed limits, service roads, stops
+  conditions.py   temperature, rain, ice, daylight; best start times
+  cafes.py        optional cafe stop; hours.py reads its opening hours
+  existing.py     routes you already have (Ride with GPS, GPX, TCX)
+  recent.py       overlap with recently sent routes (avoid_recent)
+  naming.py       route names, from the bundled place list in data/
+  store.py        optional Upstash storage that survives a deploy
   regions.py      terrain archetype classifier (--classify)
   zones.py        quiet riding-zone detection (--ride-area)
   corrections.py  personal "I rode this" notes + road-notes parser
@@ -346,7 +364,8 @@ static/           app.js (form, address search, When), map.js (map, routes, elev
                   shell.js (panel polish), style.css, vendor/ (Leaflet), out/ (generated, swept hourly)
 club/             club.json + club_data.json (raw rides git-ignored)
 tests/            offline unit tests (pytest; conftest.py at the root)
-docs/archive/     finished work plans
+docs/             archive/ (finished work plans), brand/ (Discord icon)
+scripts/          register_discord_commands.py, build_places.py (rebuilds the place list)
 run.bat           double-click local launcher
 Procfile          start command for a host
 pyproject.toml    package metadata; requirements*.txt = runtime / dev deps
@@ -385,6 +404,9 @@ attributions** — several are required by license:
   [US Census Geocoder](https://geocoding.geo.census.gov/) (public domain),
   [Photon](https://photon.komoot.io/) by [komoot](https://www.komoot.com/) and
   [Nominatim](https://nominatim.org/).
+- **Place names in route names** — [GeoNames](https://www.geonames.org/),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (credit **required**); a copy
+  trimmed to name, location, population and country ships in `windroute/data/`.
 - **Map, surface & road data** — © [OpenStreetMap](https://www.openstreetmap.org/copyright)
   contributors, [ODbL](https://opendatacommons.org/licenses/odbl/), read through the
   [Overpass API](https://overpass-api.de/) and its public mirrors.
@@ -402,8 +424,8 @@ Built with Python, [Flask](https://flask.palletsprojects.com/),
 [uvicorn](https://www.uvicorn.org/), [a2wsgi](https://github.com/abersheeran/a2wsgi),
 [waitress](https://github.com/Pylons/waitress), [staticmap](https://github.com/komoot/staticmap),
 [Pillow](https://python-pillow.org/), [requests](https://requests.readthedocs.io/),
-[Typer](https://typer.tiangolo.com/), [Rich](https://github.com/Textualize/rich) and
-[python-dateutil](https://github.com/dateutil/dateutil).
+[Typer](https://typer.tiangolo.com/), [Rich](https://github.com/Textualize/rich),
+[python-dateutil](https://github.com/dateutil/dateutil) and [PyNaCl](https://github.com/pyca/pynacl).
 
 > OpenStreetMap and CC BY 4.0 expect attribution to be *visible to people viewing the
 > maps*. The web app does this: the map corner credits the tile source, the panel footer
