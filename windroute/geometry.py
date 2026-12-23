@@ -38,8 +38,7 @@ def _self_intersections(coords):
     Merely touching is NOT a crossing: riding back along the same road (an
     out-and-back, a lollipop stem) shares points with the way out without crossing
     it, and used to count once per shared point (an Oct 2026 recorded ride's
-    out-and-back stem read as 11 crossings; it has 1). O(n^2) with a bounding-box
-    quick-reject, which is plenty fast at our point counts.
+    out-and-back stem read as 11 crossings; it has 1).
     """
     pts = coords
     m = len(pts) - 1
@@ -52,21 +51,25 @@ def _self_intersections(coords):
     def ccw(a, b, d):                                  # signed area sign test
         return (d[0] - a[0]) * (b[1] - a[1]) - (b[0] - a[0]) * (d[1] - a[1])
 
+    # Sweep along one axis: only segments whose ranges overlap there are compared (all
+    # pairs was over half the scoring time on the slow live server).
     count = 0
+    segs = []
     for i in range(m):
         ax, ay = pts[i]
         bx, by = pts[i + 1]
-        lo_x, hi_x = (ax, bx) if ax < bx else (bx, ax)
-        lo_y, hi_y = (ay, by) if ay < by else (by, ay)
-        for j in range(i + 2, m):
-            if closed and i == 0 and j == m - 1:
+        segs.append((ax, bx, *((ay, by) if ay < by else (by, ay)), i) if ax < bx
+                    else (bx, ax, *((ay, by) if ay < by else (by, ay)), i))
+    segs.sort()
+    for n, (_, hi_x, lo_y, hi_y, i) in enumerate(segs):
+        for k in range(n + 1, m):
+            lo_x2, _, lo_y2, hi_y2, j = segs[k]
+            if lo_x2 > hi_x:
+                break                                  # nor can any after it reach
+            if lo_y2 > hi_y or hi_y2 < lo_y or -2 < i - j < 2:
+                continue                               # apart, or neighbours on the route
+            if closed and i + j == m - 1 and (i == 0 or j == 0):
                 continue                               # start-closure touch, not a cross
-            cx, cy = pts[j]
-            dx, dy = pts[j + 1]
-            if (cx > hi_x and dx > hi_x) or (cx < lo_x and dx < lo_x):
-                continue                               # bounding boxes can't overlap
-            if (cy > hi_y and dy > hi_y) or (cy < lo_y and dy < lo_y):
-                continue
             d1 = ccw(pts[j], pts[j + 1], pts[i])
             d2 = ccw(pts[j], pts[j + 1], pts[i + 1])
             d3 = ccw(pts[i], pts[i + 1], pts[j])

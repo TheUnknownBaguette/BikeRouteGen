@@ -606,6 +606,57 @@ def _gravel_seek_reward(unpaved_frac, lo, hi):
     return max(0.7, 1.0 - (u - hi))          # gentle taper above the band
 
 
+_MEASURED = ("wind_score", "head_out_mph", "head_back_mph", "ride_hours", "wind_mph",
+             "country_frac", "turns", "self_intersections")
+
+
+def _measure(c: Candidate, wind: Wind, speed_mph) -> float:
+    """Set what a route's line, the wind and the pace decide (`_MEASURED`); returns the
+    scored line's length in km. A plan scores its routes more than once with different
+    weights, so the answers are kept on the candidate and reused until one of those
+    changes: this is nearly all of the scoring time."""
+    geom = c.score_coords or c.coords
+    exposure = getattr(wind, "exposure", None)
+    key = (tuple(c.coords), tuple(c.score_coords or ()), tuple(c.road_names or ()),
+           wind.known, wind.speed_mph, wind.direction_from_deg, wind.field, exposure,
+           speed_mph)
+    kept = getattr(c, "_measured", None)
+    if kept is not None and kept[0] == key:
+        for name, value in zip(_MEASURED, kept[1]):
+            setattr(c, name, value)
+        return kept[2]
+    if wind.known and wind.field is not None:
+        c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
+            geom, wind.field, speed_mph,
+            _route_offset_km(c.coords, c.score_coords), exposure)
+    elif wind.known and exposure is not None:
+        # steady wind, weighted by exposure: the timed score in a one-point field
+        # (which is what `wind_score` equals when there's no exposure)
+        c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
+            geom, _steady_field(wind), speed_mph, exposure=exposure)
+    elif wind.known:
+        c.wind_score = wind_score(geom, wind.into_wind_bearing)
+        # steady wind: the same score as a single-point, single-hour field
+        _, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
+            geom, _steady_field(wind), speed_mph)
+    else:
+        # No forecast available (planner notes it): make the wind term a
+        # constant so it doesn't bias direction — rank on the other signals.
+        c.wind_score = c.head_out_mph = c.head_back_mph = 0.0
+        c.ride_hours = _polyline_km(geom) / (max(1.0, speed_mph) * _MPH_TO_KMH)
+    if wind.known:
+        at = ((wind.field.at(*c.coords[0], f * c.ride_hours)[1] for f in (0, .5, 1))
+              if wind.field is not None else (wind.speed_mph,) * 3)
+        c.wind_mph = sum(at) / 3.0
+    c.country_frac = exposure.country_share(c.coords) if exposure is not None else 0.0
+    c.turns = sum(1 for q in make_cues(c.coords, c.road_names)
+                  if q["type"] in ("Left", "Right"))
+    c.self_intersections = _self_intersections(geom)
+    geom_km = _polyline_km(geom)
+    c._measured = (key, [getattr(c, name) for name in _MEASURED], geom_km)
+    return geom_km
+
+
 def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
              tolerance_km: float = 0.0, weights: "RouteWeights" = None,
              busy_baseline: float = 0.0, speed_mph: float = DEFAULT_RIDE_SPEED_MPH):
@@ -635,37 +686,10 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
     start-time wind is assumed to hold for the whole ride, as before.
     """
     w = weights or weights_for(None, ride_type)
-    into = wind.into_wind_bearing
     for c in candidates:
-        geom = c.score_coords or c.coords
-        exposure = getattr(wind, "exposure", None)
-        if wind.known and wind.field is not None:
-            c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
-                geom, wind.field, speed_mph,
-                _route_offset_km(c.coords, c.score_coords), exposure)
-            wind_norm = (c.wind_score + 2.0) / 4.0       # -> ~0..1
-        elif wind.known and exposure is not None:
-            # steady wind, weighted by exposure: the timed score in a one-point field
-            # (which is what `wind_score` equals when there's no exposure)
-            c.wind_score, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
-                geom, _steady_field(wind), speed_mph, exposure=exposure)
-            wind_norm = (c.wind_score + 2.0) / 4.0
-        elif wind.known:
-            c.wind_score = wind_score(geom, into)
-            # steady wind: the same score as a single-point, single-hour field
-            _, c.head_out_mph, c.head_back_mph, c.ride_hours = timed_wind_score(
-                geom, _steady_field(wind), speed_mph)
-            wind_norm = (c.wind_score + 2.0) / 4.0       # -> ~0..1
-        else:
-            # No forecast available (planner notes it): make the wind term a
-            # constant so it doesn't bias direction — rank on the other signals.
-            c.wind_score = c.head_out_mph = c.head_back_mph = 0.0
-            c.ride_hours = _polyline_km(geom) / (max(1.0, speed_mph) * _MPH_TO_KMH)
-            wind_norm = 0.5
-        if wind.known:
-            at = ((wind.field.at(*c.coords[0], f * c.ride_hours)[1] for f in (0, .5, 1))
-                  if wind.field is not None else (wind.speed_mph,) * 3)
-            c.wind_mph = sum(at) / 3.0
+        geom_km = _measure(c, wind, speed_mph)
+        # no forecast: a constant, so it doesn't bias direction
+        wind_norm = (c.wind_score + 2.0) / 4.0 if wind.known else 0.5       # -> ~0..1
 
         # The scoring is fully weights-driven, no ride-type branch in the formula.
         # Road: a steep, ramping penalty on KNOWN gravel (0 weight on gravel rides).
@@ -698,16 +722,12 @@ def evaluate(candidates, wind: Wind, ride_type: str, target_km: float,
         path_penalty = -max(0.0, c.path_run_frac - w.path_run_free_frac)
         share_penalty = -max(0.0, c.path_frac - w.path_share_free_frac)
         service_penalty = -max(0.0, c.service_frac - w.service_free_frac)
-        c.country_frac = exposure.country_share(c.coords) if exposure is not None else 0.0
         lane_bonus = c.busy_lane_frac                 # 0 unless the OSM read came back
-        c.turns = sum(1 for q in make_cues(c.coords, c.road_names)
-                      if q["type"] in ("Left", "Right"))
         turn_penalty = -max(0.0, c.turns / max(c.distance_km, 1.0) - w.turn_free_per_km)
         # Tidiness: count self-crossings on the scored geometry (the loop, for
         # staging) and penalize them per km beyond a small free band, so a tangled
         # loop loses to a clean one.
-        c.self_intersections = _self_intersections(geom)
-        tidy_penalty = -max(0.0, c.self_intersections / max(_polyline_km(geom), 1.0)
+        tidy_penalty = -max(0.0, c.self_intersections / max(geom_km, 1.0)
                             - w.tidy_free_per_km)
         c.total_score = ((w.w_wind * w.wind_scale * wind_norm) + surf_term
                          + (w.w_dist * dist_penalty) + (w.w_busy * busy_penalty)

@@ -1,6 +1,8 @@
 """Offline tests: counting real self-crossings, not touches.
 """
 
+import random
+
 from windroute.geometry import _self_intersections as crossings
 
 ROAD = [(0.0, x / 10) for x in range(11)]
@@ -37,3 +39,21 @@ def test_joining_the_way_out_to_ride_home_is_not_a_crossing():
 
 def test_a_repeated_point_within_one_pass_is_not_a_crossing():
     assert crossings([(0, 0), (0, 1), (0, 1.5), (0, 1.5), (0, 2), (0, 3)]) == 0
+
+
+def test_the_sweep_counts_what_checking_every_pair_does():
+    """Off-grid points never coincide, so every crossing is a strict one."""
+    def side(a, b, p):
+        return (p[0] - a[0]) * (b[1] - a[1]) - (b[0] - a[0]) * (p[1] - a[1])
+
+    rng = random.Random(3)
+    for _ in range(60):
+        pts = [(rng.random(), rng.random()) for _ in range(rng.randrange(3, 40))]
+        legs = list(zip(pts, pts[1:]))
+        every = sum(side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+                    for i, (a, b) in enumerate(legs) for c, d in legs[i + 2:])
+        assert crossings(pts) == every
+
+
+def test_a_closed_loop_meeting_at_its_start_is_not_a_crossing():
+    assert crossings([(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)]) == 0
