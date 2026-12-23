@@ -42,10 +42,11 @@
         and options) is used to build your routes. This site doesn&rsquo;t keep it afterwards,
         apart from the temporary files below. Road data it looks up is kept by map area,
         with no record of who asked.</li>
-      <li><strong>Short map links</strong> (<code>/s/&hellip;</code>, made by the site
-        owner&rsquo;s Claude connector and the club&rsquo;s Discord command) keep that plan&rsquo;s routes on this server and in
-        its hosted storage for up to 7 days so the link can open them. Links made with the
-        Share button keep the routes in the link itself and store nothing.</li>
+      {% if club %}
+      <li><strong>Routes from the Discord command</strong> are kept for up to 7 days so
+        their map links can open. Links made with the Share button keep the routes in the
+        link itself and store nothing.</li>
+      {% endif %}
       <li><strong>A shared link shows your start.</strong> Anyone who has it can see where
         the ride starts, the address or place you typed, and the date and time you planned.
         If you start at home, plan from a nearby corner before you share.</li>
