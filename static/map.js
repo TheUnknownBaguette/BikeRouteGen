@@ -363,7 +363,7 @@
     function styleAll() {
       routes.forEach(function (r) {
         var isSel = r.id === selected;
-        var visible = isSel || r.pick || showAll;
+        var visible = isSel || r.pick || showAll || r.id === hot;
         if (!visible) {
           map.removeLayer(r.line); map.removeLayer(r.casing);
           return;
@@ -373,7 +373,8 @@
           r.line.setStyle({ weight: 5.5, opacity: 1 }).addTo(map);
         } else {
           map.removeLayer(r.casing);
-          r.line.setStyle({ weight: r.pick ? 3.5 : 2.5, opacity: r.pick ? 0.55 : 0.4 }).addTo(map);
+          if (r.id === hot) r.line.setStyle({ weight: 5, opacity: 1 }).addTo(map).bringToFront();
+          else r.line.setStyle({ weight: r.pick ? 3.5 : 2.5, opacity: r.pick ? 0.55 : 0.4 }).addTo(map);
         }
       });
       var sel = routes[selected];
@@ -498,12 +499,25 @@
     var legendWind = document.getElementById("legend-wind");
     if (legendWind) legendWind.hidden = !hasWind;
 
-    function fitTo(r) {
+    // Is the map still where fitTo put it? Once the rider pans or zooms it's theirs,
+    // and a window resize leaves it alone.
+    var framed = false;
+    function theirs() { framed = false; }
+    map.on("dragstart", theirs);
+    mapEl.addEventListener("wheel", theirs, { passive: true });
+    mapEl.addEventListener("dblclick", theirs);
+    mapEl.addEventListener("click", function (e) { if (e.target.closest(".leaflet-control-zoom")) theirs(); }, true);
+
+    function fitTo(r, instant) {
       var bounds = r.line.getBounds();
+      framed = true;
+      // wide screens: clear of the controls on top and whatever card is at the bottom
+      var low = cmpOpen() ? cmpSheet : document.getElementById("elev-card");
       // phones: the profile card only covers the map in full-screen mode
-      var pad = !mobile.matches ? { tl: [50, 70], br: [50, 190] }
+      var pad = !mobile.matches ? { tl: [50, 76], br: [50, (low ? low.offsetHeight : 160) + 30] }
         : document.body.classList.contains("map-full") ? { tl: [30, 74], br: [30, 210] } : { tl: [20, 74], br: [20, 34] };
-      map.flyToBounds(bounds, { paddingTopLeft: pad.tl, paddingBottomRight: pad.br, duration: 0.6, maxZoom: 15 });
+      var opts = { paddingTopLeft: pad.tl, paddingBottomRight: pad.br, duration: 0.6, maxZoom: 15 };
+      if (instant) { opts.animate = false; map.fitBounds(bounds, opts); } else map.flyToBounds(bounds, opts);
     }
 
     var cards = Array.prototype.slice.call(document.querySelectorAll(".rcard[data-route]"));
@@ -518,7 +532,6 @@
       styleAll();
       drawArrows(r);
       drawWind(r);
-      if (!opts.noFit) fitTo(r);
       cards.forEach(function (c) {
         var on = +c.getAttribute("data-route") === id;
         c.classList.toggle("active", on);
@@ -527,10 +540,104 @@
       rows.forEach(function (c) { c.classList.toggle("active", +c.getAttribute("data-route") === id); });
       var card = cards.filter(function (c) { return +c.getAttribute("data-route") === id; })[0];
       if (opts.from !== "pager") syncPager(opts.instant);
-      if (card && opts.from !== "carousel") {
+      if (card && !mobile.matches) {
+        if (!opts.instant || card !== cards[0]) revealCard(card);   // a shared link can open on a lower one
+      } else if (card && opts.from !== "carousel") {
         card.scrollIntoView({ block: "nearest", inline: "center", behavior: opts.instant ? "auto" : "smooth" });
       }
       renderProfile(r);
+      if (!opts.noFit) fitTo(r);                 // last: it leaves room for the profile card
+    }
+
+    // wide screens: bring the whole picked card into view. It grows its details open
+    // while the last one shrinks, and the browser's own smooth scroll often gives up
+    // when the layout moves under it, so follow the card until it has settled.
+    var panelBody = document.getElementById("panel-body"), revealF = 0;
+    function stopReveal() { cancelAnimationFrame(revealF); }
+    ["wheel", "pointerdown"].forEach(function (ev) { panelBody.addEventListener(ev, stopReveal, { passive: true }); });
+    function revealCard(card) {
+      stopReveal();
+      var t0 = performance.now(), last = t0;
+      (function follow() {
+        revealF = requestAnimationFrame(function (now) {
+          var box = panelBody.getBoundingClientRect(), c = card.getBoundingClientRect();
+          var over = c.top - (box.top + 76), under = c.bottom - (box.bottom - 12);   // 76: the header
+          var by = over < 0 ? over : under > 0 ? Math.min(under, over) : 0;
+          var done = now - t0 > 700;
+          if (!done && !reduced.matches) by *= 1 - Math.exp(-Math.max(0, now - last) / 90);
+          last = now;
+          by = by < 0 ? Math.floor(by) : Math.ceil(by);
+          if (by) panelBody.scrollTo({ top: panelBody.scrollTop + by, behavior: "instant" });
+          if (!done) follow();
+        });
+      })();
+    }
+
+    // pointing at a card or a table row shows its route on the map, and the other way round
+    var hot = -1, canHover = window.matchMedia("(hover: hover)");
+    function setHot(id) {
+      if (id === hot) return;
+      hot = id;
+      styleAll();
+    }
+    cards.concat(rows).forEach(function (el) {
+      var id = +el.getAttribute("data-route");
+      el.addEventListener("mouseenter", function () { if (canHover.matches && !mobile.matches) setHot(id); });
+      el.addEventListener("mouseleave", function () { if (hot === id) setHot(-1); });
+    });
+    routes.forEach(function (r) {
+      function mark(on) {
+        cards.forEach(function (c) { c.classList.toggle("hot", on && +c.getAttribute("data-route") === r.id); });
+      }
+      r.line.on("mouseover", function () { mark(true); });
+      r.line.on("mouseout", function () { mark(false); });
+    });
+
+    // ---- compare table: sortable, and on wide screens it opens over the map ----
+    var cmpBtn = document.getElementById("cmp-btn"), cmpSheet = document.getElementById("cmp-sheet");
+    var cmpTable = document.querySelector("table.cmp");
+    var cmpWrap = cmpTable && cmpTable.closest(".tablewrap"), cmpHome = cmpWrap && cmpWrap.parentNode;
+    function cmpOpen() { return !!cmpSheet && !cmpSheet.hidden; }
+    function showCmp(on, quiet) {
+      if (!cmpSheet || !cmpWrap || on === cmpOpen()) return;
+      (on ? cmpSheet : cmpHome).appendChild(cmpWrap);
+      cmpSheet.hidden = !on;
+      document.body.classList.toggle("cmp-open", on);
+      cmpBtn.setAttribute("aria-expanded", on ? "true" : "false");
+      if (quiet) return;
+      if (!on && routes[selected]) renderProfile(routes[selected]);   // its card was hidden
+      if (routes[selected]) fitTo(routes[selected]);
+      (on ? document.getElementById("cmp-close") : cmpBtn).focus({ preventScroll: true });
+    }
+    if (cmpBtn && cmpSheet) {
+      cmpBtn.addEventListener("click", function () { showCmp(!cmpOpen()); });
+      document.getElementById("cmp-close").addEventListener("click", function () { showCmp(false); });
+      document.addEventListener("keydown", function (e) { if (e.key === "Escape" && cmpOpen()) showCmp(false); });
+    }
+    // "1:33" -> 93, "150 ft" -> 150, "+0.42" -> 0.42; a missing value is NaN
+    function cellValue(text) {
+      var t = /^(\d+):(\d\d)$/.exec(text);
+      return t ? +t[1] * 60 + +t[2] : parseFloat(text);
+    }
+    if (cmpTable) {
+      var heads = Array.prototype.slice.call(cmpTable.querySelectorAll("th"));
+      heads.forEach(function (th, i) {
+        th.querySelector("button").addEventListener("click", function () {
+          var name = th.textContent.trim(), was = th.getAttribute("aria-sort");
+          // scores read best first; everything else starts low to high
+          var up = was ? was !== "ascending" : !(name === "Wind" || name === "Score");
+          heads.forEach(function (h) { h.removeAttribute("aria-sort"); });
+          th.setAttribute("aria-sort", up ? "ascending" : "descending");
+          rows.sort(function (a, b) {
+            var x = a.cells[i].textContent.trim(), y = b.cells[i].textContent.trim();
+            if (name === "Route") return up ? x.localeCompare(y) : y.localeCompare(x);
+            x = cellValue(x); y = cellValue(y);
+            if (isNaN(x) || isNaN(y)) return isNaN(x) - isNaN(y);      // blanks last either way
+            return up ? x - y : y - x;
+          });
+          rows.forEach(function (row) { row.parentNode.appendChild(row); });
+        });
+      });
     }
 
     // phones: a tap on the selected card opens / closes its details. Opening pulls the
@@ -569,12 +676,13 @@
       if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target.tagName || ""))) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        var order = cards.map(function (c) { return +c.getAttribute("data-route"); });
+        var list = cmpOpen() ? rows : cards;          // the order on screen
+        var order = list.map(function (c) { return +c.getAttribute("data-route"); });
         var at = order.indexOf(selected);
         var next = order[(at + (e.key === "ArrowDown" ? 1 : order.length - 1)) % order.length];
         select(next, { from: "key" });
-        var card = cards[order.indexOf(next)];
-        if (card) card.focus({ preventScroll: true });
+        var item = list[order.indexOf(next)];
+        if (cmpOpen()) item.scrollIntoView({ block: "nearest" }); else item.focus({ preventScroll: true });
       }
     });
 
@@ -800,8 +908,14 @@
       // only re-measure on a width change: iOS fires resize as its toolbar hides on
       // scroll, and an opened card would then shrink the map
       resizeT = setTimeout(function () {
-        if (window.innerWidth !== lastW) { lastW = window.innerWidth; sizeStage(); }
-        map.invalidateSize(); if (routes[selected]) renderProfile(routes[selected]); }, 150);
+        var wider = window.innerWidth !== lastW;
+        if (wider) { lastW = window.innerWidth; sizeStage(); }
+        if (mobile.matches) showCmp(false, true);              // the table lives in the sheet there
+        map.invalidateSize();
+        if (!routes[selected]) return;
+        renderProfile(routes[selected]);
+        if (framed && (wider || !mobile.matches)) fitTo(routes[selected], true);
+      }, 150);
     });
 
     // initial view: everything, then settle on the chosen route

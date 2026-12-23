@@ -594,7 +594,8 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
             "color": color, "shape": c.shape, "dist": f"{dist_num} {unit}",
             "dist_num": dist_num, "climb": _climb(c.ascent_m, unit), "ride_time": ride_time,
             "verdict": engine.wind_verdict(c), "wind_score": c.wind_score,
-            "wind_line": wind_line, "reasons": _card_reasons(opt.reasons if opt else [], unit, wind_line),
+            "wind_line": wind_line, "reasons": _card_reasons(opt.reasons if opt else [], unit, wind_line,
+                                                               c.traffic_frac * 100),
             "gravel_pct": c.unpaved_frac * 100,
             # busy highways + poor-for-bike arterials + fast roads: all "busy road"
             "hwy_pct": c.traffic_frac * 100,
@@ -755,12 +756,16 @@ def _when_short(t):
     return f"{t:%a} {_clock(t).replace(':00', '')}"
 
 
-def _card_reasons(reasons, unit, wind_line=""):
+def _card_reasons(reasons, unit, wind_line="", busy_pct=0.0):
     """Option bullets for a card: drop the 'N km, +M m, ~T' line (the card's stat
-    chips already show distance/climb/time) and the one that only repeats the card's
-    wind line, and put distances in the plan's unit."""
+    chips already show distance/climb/time) and the ones that only repeat the card's
+    wind line, its "Different shape" badge or its busy-road chip (shown from 5%), and
+    put distances in the plan's unit."""
+    busy = re.compile(rf"{busy_pct:.0f}% on (busy|fast) ") if busy_pct >= 5 else None
     out = [r for r in reasons if not re.match(r"\d+(?:\.\d+)? km, \+", r)
-           and not (wind_line and r == f"good wind line: {wind_line}")]
+           and not (wind_line and r == f"good wind line: {wind_line}")
+           and not r.startswith("a different option - ")
+           and not (busy and busy.match(r))]
     if unit == "mi":
         out = [_KM_RE.sub(lambda m: f"{float(m.group(1)) / 1.609344:.1f} mi", r) for r in out]
     return out

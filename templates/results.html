@@ -33,9 +33,10 @@
       <span class="stat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></svg>{{ r.dist }}</span>
       {% if r.ride_time %}<span class="stat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ r.ride_time }}</span>{% endif %}
       <span class="stat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18l6-8 4 5 3-4 5 7z"/></svg>+{{ r.climb }}</span>
-      <span class="stat {{ 'good' if r.wind_score > 0.2 else 'bad' if r.wind_score < -0.2 }}">{{ r.verdict }}</span>
+      {# the usual case, into the wind first, is already in the wind line #}
+      {% if r.wind_score <= 0.2 %}<span class="stat {{ 'bad' if r.wind_score < -0.2 }}">{{ r.verdict }}</span>{% endif %}
       {% if r.gravel_pct >= 1 %}<span class="stat {{ 'good' if ride_type == 'gravel' }}">{{ '%.0f'|format(r.gravel_pct) }}% {{ 'unpaved' if ride_type == 'gravel' else 'gravel' }}</span>{% endif %}
-      {% if r.hwy_pct >= 5 %}<span class="stat warn">{{ '%.0f'|format(r.hwy_pct) }}% busy road</span>{% endif %}
+      {% if r.hwy_pct >= 5 %}<span class="stat warn" title="Share of the route on busy roads">{{ '%.0f'|format(r.hwy_pct) }}% busy</span>{% endif %}
       {% if r.lane_pct >= 1 %}<span class="stat good">{{ '%.0f'|format(r.lane_pct) }}% bike lane / sharrows</span>{% endif %}
       {% if r.turns %}<span class="stat {{ 'warn' if r.turns_per > (0.93 if unit == 'km' else 1.5) else '' }}" title="{{ '%.1f'|format(r.turns_per) }} turns per {{ unit }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20v-7a4 4 0 0 1 4-4h10M15 5l4 4-4 4"/></svg>{{ r.turns }} turns</span>{% endif %}
       {% if r.club_pct is not none and r.club_pct >= 1 %}<span class="stat good" title="Share of the in-town riding on roads from the club's rides">{{ '%.0f'|format(r.club_pct) }}% club roads</span>{% endif %}
@@ -85,6 +86,20 @@
       {% endif %}
     </div>
   </div>
+  {% for w in warnings %}<div class="notice" role="alert">{{ w[6:]|trim }}</div>{% endfor %}
+
+  </div>
+  {% set picks = routes | selectattr('role', 'ne', 'candidate') | list %}
+  {% set others = routes | selectattr('role', 'eq', 'candidate') | list %}
+  <div class="section sec-picks">
+    <div class="eyebrow">Top picks <span class="count">{{ picks|length }}</span>
+      {% if routes|length > 1 %}<button type="button" class="cmp-btn" id="cmp-btn" aria-expanded="false" aria-controls="cmp-sheet">Compare all {{ routes|length }}</button>{% endif %}</div>
+    <div class="routes carousel">
+      {% for r in picks %}{{ route_card(r) }}{% endfor %}
+    </div>
+  </div>
+  {% if timeline or notes %}
+  <div class="sec-wind">
   {% if timeline %}
     <div class="eyebrow">Wind at the start, hour by hour</div>
     <div class="timeline">
@@ -99,7 +114,6 @@
     </div>
   {% endif %}
 
-  {% for w in warnings %}<div class="notice" role="alert">{{ w[6:]|trim }}</div>{% endfor %}
   {% if notes %}
     <details class="more section">
       <summary>
@@ -111,14 +125,7 @@
   {% endif %}
 
   </div>
-  {% set picks = routes | selectattr('role', 'ne', 'candidate') | list %}
-  {% set others = routes | selectattr('role', 'eq', 'candidate') | list %}
-  <div class="section sec-picks">
-    <div class="eyebrow">Top picks <span class="count">{{ picks|length }}</span></div>
-    <div class="routes carousel">
-      {% for r in picks %}{{ route_card(r) }}{% endfor %}
-    </div>
-  </div>
+  {% endif %}
   {% if others %}
     <div class="section">
       <div class="eyebrow">More candidates <span class="count">{{ others|length }}</span></div>
@@ -128,7 +135,8 @@
     </div>
   {% endif %}
 
-  <details class="more">
+  {# wide screens open this table over the map instead (map.js moves it to #cmp-sheet) #}
+  <details class="more cmp-more" id="cmp-more">
     <summary>
       <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
       Compare all {{ routes|length }} routes
@@ -136,8 +144,12 @@
     <div class="inner tablewrap">
       <table class="cmp">
         <thead><tr>
-          <th>#</th><th>Route</th><th>{{ unit }}</th><th>Time</th><th>Climb</th><th>Wind</th>
-          <th>{{ 'Unp' if ride_type == 'gravel' else 'Grv' }}%</th><th>Busy%</th><th>Path%</th><th>Turns</th><th>Score</th>
+          {% for head, tip in [('#', 'Rank'), ('Route', 'Name'), (unit, 'Distance'), ('Time', 'Ride time'), ('Climb', 'Climbing'),
+                               ('Wind', 'Wind score: higher is better'),
+                               ('Unp%' if ride_type == 'gravel' else 'Grv%', 'Share unpaved'), ('Busy%', 'Share on busy roads'),
+                               ('Path%', 'Share on paths'), ('Turns', 'Number of turns'), ('Score', 'Overall score: higher is better')] %}
+          <th{% if loop.first %} aria-sort="ascending"{% endif %}><button type="button" title="{{ tip }}">{{ head }}</button></th>
+          {% endfor %}
         </tr></thead>
         <tbody>
         {% for r in routes | sort(attribute='rank') %}
@@ -159,6 +171,10 @@
 
 {% block stage %}
   {% include "_stage.html" %}
+  <div class="overlay glass cmp-sheet" id="cmp-sheet" role="region" aria-label="Compare all routes" hidden>
+    <div class="hd"><b>Compare {{ routes|length }} routes</b><span>Pick a row to see it on the map, or a heading to sort</span>
+      <button type="button" class="btn sm" id="cmp-close">Close</button></div>
+  </div>
   <script type="application/json" id="route-data">{{ payload | tojson }}</script>
 {% endblock %}
 

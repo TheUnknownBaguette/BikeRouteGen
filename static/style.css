@@ -426,6 +426,62 @@ table.cmp tr[data-route]:hover td { background: var(--surface-3); }
 table.cmp tr.active td { background: var(--brand-soft); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c, var(--faint)); margin-right: 6px; }
 
+table.cmp th button { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none;
+  border: 0; padding: 4px 0; margin: -4px 0; cursor: pointer; }
+table.cmp th button:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 4px; }
+table.cmp th[aria-sort] { color: var(--brand-ink); }
+table.cmp th[aria-sort=ascending] button::after { content: " \2191"; }
+table.cmp th[aria-sort=descending] button::after { content: " \2193"; }
+.cmp-btn, .cmp-sheet { display: none; }
+
+/* wide screens: the routes come first, so the sidebar's wind is one line, the other
+   candidates are rows, and the full table opens over the map */
+@media (min-width: 901px) {
+  .sec-head .lede { margin-bottom: 12px; }
+  .wind { padding: 8px 12px; gap: 10px; }
+  .wind .compass { width: 32px; height: 32px; }
+  .wind > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .wind .big { font-size: 15px; }
+  .sec-head { margin-bottom: 18px; }
+  .sec-wind { margin-bottom: 22px; }
+  .rcard.hot { border-color: var(--c); box-shadow: var(--sh-1); }
+  /* plain facts as plain text, so the colored tags stand out and all fit on a line */
+  .stats { gap: 6px 11px; align-items: center; }
+  .stat:not(.good, .warn, .bad) { background: none; padding: 4px 0; }
+  .rcard.compact:not(.active) { display: flex; align-items: center; gap: 12px; padding: 9px 12px 9px 16px; border-radius: var(--r2); }
+  .rcard.compact:not(.active) .top { flex: 1; min-width: 0; flex-wrap: nowrap; margin: 0; }
+  .rcard.compact:not(.active) .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .rcard.compact:not(.active) .rank { order: -1; margin: 0; min-width: 22px; }
+  .rcard.compact:not(.active) .stats { flex-wrap: nowrap; }
+  .rcard.compact:not(.active) .stat { padding: 0; }
+  .rcard.compact:not(.active) :is(.windline, .why, .acts, .stat:nth-child(n+3)) { display: none; }
+  .routes:has(> .compact) { gap: 6px; }
+  .cmp-more { display: none; }
+  .cmp-btn { display: block; margin: -5px 0 -5px auto; padding: 5px 0; border: 0; background: none; color: var(--brand-ink);
+    font: inherit; font-size: 12.5px; letter-spacing: 0; text-transform: none; cursor: pointer; }
+  .cmp-btn:hover { text-decoration: underline; }
+  .cmp-btn:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 6px; }
+  .cmp-sheet:not([hidden]) { display: flex; flex-direction: column; left: 16px; right: 16px; bottom: 16px; max-width: 980px;
+    margin: 0 auto; max-height: 50%; padding: 10px 16px 8px; background: var(--mat-regular);
+    border-radius: var(--r4); box-shadow: var(--mat-edge), var(--sh-3); }
+  .cmp-sheet .hd { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
+  .cmp-sheet .hd span { color: var(--dim); font-size: 12.5px; }
+  .cmp-sheet .hd .btn { margin-left: auto; }
+  .cmp-sheet .tablewrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .cmp-sheet table.cmp thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+  .cmp-sheet table.cmp tr[data-route] { scroll-margin-top: 34px; }
+  .cmp-open .elev-card { display: none; }
+  @media (max-width: 1200px) {                /* every column still fits beside the sidebar */
+    .cmp-sheet { padding-inline: 12px; }
+    .cmp-sheet table.cmp { font-size: 12px; }
+    .cmp-sheet table.cmp th { font-size: 10px; letter-spacing: 0; }
+    .cmp-sheet table.cmp :is(th, td) { padding-inline: 3px; }
+    .cmp-sheet td [title] { display: inline-block; max-width: 118px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  }
+  /* zoom and map style share one row, so they cover less of the route */
+  .leaflet-top.leaflet-left .leaflet-control { clear: none; }
+}
+
 /* ------------------------------------------------------------------ map overlays */
 /* translucent material floating over the map; bigger surfaces read thicker
    (more opaque + deeper shadow), small chips stay light */

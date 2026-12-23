@@ -147,9 +147,9 @@
     var s = stat("", IC.dist + esc(c.dist));
     if (c.ride_time) s += stat("", IC.time + esc(c.ride_time));
     s += stat("", IC.climb + "+" + esc(c.climb));
-    s += stat(ws > 0.2 ? "good" : ws < -0.2 ? "bad" : "", esc(c.verdict));
+    if (ws <= 0.2) s += stat(ws < -0.2 ? "bad" : "", esc(c.verdict));   // "into wind first" is in the wind line
     if (c.gravel_pct >= 1) s += stat(rideType === "gravel" ? "good" : "", Math.round(c.gravel_pct) + "% " + (rideType === "gravel" ? "unpaved" : "gravel"));
-    if (c.hwy_pct >= 5) s += stat("warn", Math.round(c.hwy_pct) + "% busy road");
+    if (c.hwy_pct >= 5) s += stat("warn", Math.round(c.hwy_pct) + "% busy");
     if (c.lane_pct >= 1) s += stat("good", Math.round(c.lane_pct) + "% bike lane / sharrows");
     if (c.turns) s += stat(+c.turns_per > (c.dist && / km$/.test(c.dist) ? 0.93 : 1.5) ? "warn" : "", IC.turn + esc(c.turns) + " turns");
     if (c.club_pct >= 1) s += stat("good", Math.round(c.club_pct) + "% club roads");

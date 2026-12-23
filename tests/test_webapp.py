@@ -118,16 +118,25 @@ def test_share_page_and_tile_hosts_allowed():
 
 
 def test_card_reasons_use_plan_unit():
-    out = webapp._card_reasons(["a different option - a loop, 45.1 km",
+    out = webapp._card_reasons(["closest to the distance you asked for (45.1 km)",
                                 "45.1 km, +108 m, ~1:40 at your pace",
                                 "17% path (connectors)"], "mi")
-    assert out == ["a different option - a loop, 28.0 mi", "17% path (connectors)"]
+    assert out == ["closest to the distance you asked for (28.0 mi)", "17% path (connectors)"]
 
 
 def test_card_reasons_skip_the_repeated_wind_line():
     line = "8 mph headwind out, 9 mph tailwind home"
     out = webapp._card_reasons([f"good wind line: {line}", "33% path"], "mi", line)
     assert out == ["33% path"]
+
+
+def test_card_reasons_skip_what_the_badge_and_busy_chip_say():
+    shape = "a different option - a loop, 45.1 km"
+    roads = ["6% on busy arterials", "74% in open country"]
+    assert webapp._card_reasons([shape] + roads, "mi", "", 6.2) == ["74% in open country"]
+    # a part of the total, or a total too small for a chip, is still news
+    assert webapp._card_reasons(roads, "mi", "", 9.0) == roads
+    assert webapp._card_reasons(["4% on busy arterials"], "mi", "", 4.0) == ["4% on busy arterials"]
 
 
 def test_climb_and_short_time_formats():
