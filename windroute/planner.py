@@ -179,6 +179,8 @@ def plan_routes(location, distance=None, unit="mi", start="now", ride_type="road
     else:
         shape_list = [str(s).strip().lower() for s in shapes if str(s).strip()]
     to_km = 1.609344 if unit.lower().startswith("mi") else 1.0
+    for text, what in ((location, "start"), (ride_area, "ride area"), (start, "start time")):
+        engine.check_length(text, what)
     cafe_ask = cafes_mod.parse_ask(cafe_stop)
     if (distance is None) == (duration_min is None):
         raise ValueError("Give either a distance or a ride time, not both.")

@@ -134,7 +134,8 @@ def tcx_bytes(coords, eles, cues, name="windroute", start=None, speed_kmh=25.0):
     """A TCX course (track + CoursePoint cues) as UTF-8 bytes.
 
     Times are synthetic (start + distance at `speed_kmh`); TCX requires them but
-    Ride with GPS only uses the line and the cues.
+    Ride with GPS only uses the line and the cues. Leave `start` out for a file that
+    gets uploaded, so it doesn't carry the real ride time.
     """
     start = start or dt.datetime(2026, 1, 1, 8, 0)
     if start.tzinfo is None:

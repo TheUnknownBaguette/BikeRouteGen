@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -97,6 +98,7 @@ def _ors_key(club):
 OUT_DIR = Path(__file__).parent / "static" / "out"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 MAX_AGE_S = 3600                      # delete generated maps/gpx older than this
+_last_sweep = 0.0
 
 # Each plan fans out to ~12-15 OpenRouteService calls, so a public instance needs a
 # throttle to protect the shared free-tier quota from casual abuse. Simple in-memory
@@ -108,13 +110,13 @@ MAX_AGE_S = 3600                      # delete generated maps/gpx older than thi
 # Both limits can be changed with environment variables on the host.
 RL_MAX = int(os.environ.get("RATE_LIMIT_PLANS", "30"))   # max plans ...
 RL_WINDOW_S = 300                    # ... per IP per this many seconds
+RL_MAX_SUGGEST = 300                 # address suggestions: one per pause in typing
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = defaultdict(list)
 
 # Site-wide cap on OpenRouteService calls over the last 24 h. The per-IP limit above
-# keys on X-Forwarded-For, which a client can fake (Render passes the header through),
-# so on its own it can't stop one person burning the whole free quota (2,000/day).
-# This can't be dodged that way. Leave some headroom for the owner's own CLI use of
+# can't stop several addresses together burning the whole free quota (2,000/day);
+# this can. Leave some headroom for the owner's own CLI use of
 # the same key. It's in memory, so it restarts when the host does; ORS's own quota
 # message is the backstop after that.
 SITE_ORS_PER_DAY = int(os.environ.get("SITE_ORS_PER_DAY", "1800"))
@@ -140,20 +142,30 @@ def _site_quota_spent() -> bool:
 
 
 def _client_ip() -> str:
-    """Best-effort client IP, honoring the host's proxy header. Spoofable (see
-    SITE_ORS_PER_DAY), but right for everyone who isn't trying to dodge the limit."""
-    fwd = request.headers.get("X-Forwarded-For", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.remote_addr or "?"
+    """Who is asking, for the rate limits.
+
+    On Render every request comes through Cloudflare, which sets CF-Connecting-IP itself
+    and refuses a request that brings its own (checked Dec 2026). X-Forwarded-For starts
+    with whatever the client sent, so it's never read here. Anywhere else both headers
+    can be made up, so only the connection's own address counts. An IPv6 home has a whole
+    /64 of addresses: they're one visitor."""
+    ip = request.remote_addr or "?"
+    if os.environ.get("RENDER"):              # set by the host
+        ip = request.headers.get("CF-Connecting-IP", "").strip()
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:                        # missing or odd: all of those share one limit
+        return "?"
+    return str(ipaddress.ip_network((addr, 64), strict=False)) if addr.version == 6 else str(addr)
 
 
-def _rate_limited(ip: str) -> bool:
-    """Record a hit for ip; return True if it has exceeded the window allowance."""
+def _rate_limited(ip: str, most: int | None = None) -> bool:
+    """Record a hit for ip; return True if it has exceeded the window allowance
+    (`most`, default RL_MAX)."""
     now = time.time()
     with _rl_lock:
         recent = [t for t in _rl_hits[ip] if t > now - RL_WINDOW_S]
-        if len(recent) >= RL_MAX:
+        if len(recent) >= (RL_MAX if most is None else most):
             _rl_hits[ip] = recent
             return True
         recent.append(now)
@@ -184,6 +196,16 @@ def _clamp(value, lo: float, hi: float, default: float) -> float:
 @app.before_request
 def _keep_store_alive():
     store.check_in()
+
+
+@app.before_request
+def _sweep_when_due():
+    """Route files go after about an hour, as the privacy page says, even when nobody
+    plans another ride (at most one look a minute; the uptime pinger is enough)."""
+    global _last_sweep
+    if time.time() - _last_sweep >= 60:
+        _last_sweep = time.time()
+        _sweep_old_files()
 
 
 @app.after_request
@@ -294,6 +316,8 @@ def about():
 def suggest():
     """Type-ahead place suggestions for the location field (JSON). Same-origin
     proxy to the geocoder so the page's strict CSP can stay default-src 'self'."""
+    if _rate_limited("suggest:" + _client_ip(), RL_MAX_SUGGEST):
+        return jsonify([]), 429, {"Cache-Control": "no-store"}
     near = None
     try:                                       # bias toward the area on the map
         near = (float(request.args["lat"]), float(request.args["lng"]))
@@ -376,7 +400,8 @@ def plan():
     label_override = None
     plat, plng = f.get("picked_lat", "").strip(), f.get("picked_lng", "").strip()
     plabel = f.get("picked_label", "").strip()
-    if plat and plng and plabel and plabel == location_arg:
+    if (plat and plng and plabel and plabel == location_arg
+            and len(plabel) <= engine.MAX_PLACE_CHARS):
         try:
             location_arg = f"{float(plat)},{float(plng)}"
             label_override = plabel
@@ -559,7 +584,7 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
         cue_list = workoutmod.merged_cues(c, fit, result.workout)
         if cue_list:
             base.with_suffix(".tcx").write_bytes(cues.tcx_bytes(
-                c.coords, c.eles, cue_list, name=title, start=result.when,
+                c.coords, c.eles, cue_list, name=title,
                 speed_kmh=pace if unit == "km" else pace * 1.609344))
         ride_time = engine.scoring._hhmm(c.ride_hours) if c.ride_hours else ""
         wind_line = engine.wind_summary(c) if wind.known else "no wind forecast"
@@ -584,9 +609,9 @@ def build_results(result, *, unit, ride_type, pace, distance, club=None, token=N
             "rw_name": f"{name} · {result.when:%b} {result.when.day} · "
                        f"{dist_num} {unit} {c.shape}",
         })
+        # Public once sent: never the start's name or address, nor the start time.
         routes[-1]["rw_desc"] = "\n".join(x for x in [
-            result.location_label,
-            f"Planned for {when_str} at {pace:g} {'km/h' if unit == 'km' else 'mph'}",
+            f"Planned at {pace:g} {'km/h' if unit == 'km' else 'mph'}",
             f"Wind: {wind_line}",
             f"About {ride_time}, +{c.ascent_m:.0f} m climbing" if ride_time else "",
             "Made with windroute",

@@ -125,9 +125,14 @@ input clamps (candidates 1-20, distance/tolerance bounds; rides capped at
 `routing.MAX_RIDE_KM` = 250 km, checked before any lookup), a per-IP in-memory rate limit
 on `/plan` (30 / 5 min, env `RATE_LIMIT_PLANS` — each plan is ~12-15 ORS calls) plus a
 **site-wide cap of 1,800 ORS calls per rolling 24 h** (env `SITE_ORS_PER_DAY`). The
-site-wide cap exists because the per-IP key is `X-Forwarded-For`, which Render passes
-through from the client, so it can be faked; the site cap can't. Both are per process
-and reset on restart. Also a 32 KB body cap, friendly error
+site-wide cap covers many addresses at once. The per-IP key (`webapp._client_ip`) is
+`CF-Connecting-IP` when `RENDER` is set: Cloudflare sits in front of Render, sets it itself
+and answers 403 to a request that brings its own. Never key on `X-Forwarded-For` (its first
+entry is whatever the client sent; confirmed on the live site 2026-12-22) or, on Render, on
+`remote_addr` (uvicorn fills it from that header). IPv6 is limited per /64. Both limits are
+per process and reset on restart. `/suggest` allows 300 per 5 min. Places and start times
+over 200 characters are refused before parsing (`geocode.check_length`): the lat/lng regex
+takes seconds on 20,000 characters and holds up the whole process. Also a 32 KB body cap, friendly error
 messages (raw exceptions logged not shown), and a visible **`/about`** page (privacy
 policy + ride-safety / "vibecoded, no warranty" disclaimer) linked from a heads-up banner
 and footer.
@@ -640,9 +645,11 @@ pipeline in a front-end — `plan_routes` is the one place it lives.
     projects account. That account signs in with Google, so it has no RWGPS password and
     `rwgps-login --email` can't mint a token for it. A wrong token gives
     `HTTP 401 {"errors":["Failed to authenticate the request"]}` on the upload.
-  - **Passphrase is optional** (`RWGPS_SEND_PASSPHRASE`). The owner chose to leave it unset:
-    it's a throwaway account and they're nearly the only user, so flooding isn't a worry.
-    The per-IP rate limit still applies. If junk routes ever show up, set the secret: the
+  - **Passphrase is optional** (`RWGPS_SEND_PASSPHRASE`). The owner chose to leave it unset
+    (Oct 2026): it's a throwaway account and they're nearly the only user, so flooding isn't
+    a worry. The per-IP rate limit could be dodged until Dec 22, 2026; told that, the
+    owner still chose to leave it unset. Uploads are public, so `rw_desc` and the uploaded TCX leave out the start's
+    address and the start time (the line itself still begins at the start). If junk routes ever show up, set the secret: the
     button then asks once and keeps it in localStorage (`wr.rwgps.pass`, dropped on a 403).
   - The server remembers GPX -> route URL, so a second click doesn't make a duplicate.
   - **Turn cues:** a GPX track has none, so uploads are TCX with CoursePoint cues.
